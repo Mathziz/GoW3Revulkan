@@ -477,7 +477,7 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, std::vector<Span>* missing) {
             const u64 i = p / page;
             if (page_used) {
                 page_used[i].store(frame, std::memory_order_relaxed);
-                if (!missing) pinned[i / 64] |= 1ull << i % 64;  // a GPU write (only Flush passes `missing`): kept from Reclaim
+                if (!missing) pinned[i / 64] |= 1ull << i % 64;  // a GPU write (reads, Flush and BindForDraw, pass `missing`): kept from Reclaim
             }
             u64& word = bound[i / 64];
             const u64 bit = 1ull << (i % 64);
@@ -508,7 +508,7 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, std::vector<Span>* missing) {
                 }
             }
             if (chunk == ~0u) chunk = fill[cls], offset = fill_used[cls], fill_used[cls] += page;
-            word |= bit;
+            std::atomic_ref(word).fetch_or(bit, std::memory_order_relaxed);  // Track reads it without bind_lock
             ++chunk_live[chunk];
             if (page_used) page_slot[i] = chunk << 16 | u32(offset / page);
             if (TakeDropped(i)) restage.push_back(i);
@@ -535,6 +535,26 @@ void Renderer::Impl::RestagePage(u64 i) {
     for (u64 a = lo; a < hi; a += 0x1000)
         if (!readable || readable(a, 0x1000)) Stage(a, reinterpret_cast<const u8*>(a), 0x1000, &written[a >> 12], false);  // Reclaim invalidated them
     restaged_pages.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Mirror pages a draw reads that have no memory (dropped by Reclaim, or left on the backstop when Flush's bind was refused)
+// get it while the frame records: their binds go with this frame's vkQueueBindSparse, which the frame waits for, and their
+// bytes, staged again, with its Flush, both ahead of the draw. Left to Flush, a refused page shared the backstop block with
+// every other one (without sparseResidencyAliased the spec gives its contents no consistency) while its draws still ran.
+// False when some page got none: Track has Draw skip the draw. Unreadable pages that were not dropped are left to Flush.
+bool Renderer::Impl::BindForDraw(u64 p0, u64 p1) {
+    static thread_local std::vector<Span> missing;  // BindPages' refused pages: passed so that nothing is pinned
+    bool all = true;
+    for (u64 p = p0; p < p1; ++p) {
+        const u64 bit = 1ull << (p & 63);
+        if (std::atomic_ref(bound[p >> 6]).load(std::memory_order_relaxed) & bit) continue;
+        const bool was_dropped = dropped[p >> 6].load(std::memory_order_relaxed) & bit;  // BindPages stages those again
+        if (!was_dropped && readable && !readable(p * page, page)) continue;
+        missing.clear();
+        if (!BindPages(p * page, (p + 1) * page, &missing)) all = false;
+        else if (!was_dropped) RestagePage(p);  // its slot holds another page's bytes
+    }
+    return all;
 }
 
 // Mirror pages unused for a while give their memory back while video memory is near (within an eighth of a heap) or over its

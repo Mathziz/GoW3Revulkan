@@ -471,6 +471,7 @@ void Renderer::Impl::CopyQueries(std::pair<u32, u32> range) {
 void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
     RenderProbe::DrawScope draw_time;
     FlushStores();
+    backstop_read = false;
     const u32 prim = uc[0x242], color_control = ctx[0x202], mode = color_control >> 4 & 7, depth_control = ctx[0x200];
     if (stats.trace)
         stats.trace_lines.push_back(std::format("op {:x} prim {:x} n {} mode {} cb0 {:x} pitch {:x} slice {:x} view {:x} info {:x} attr {:x} col_fmt {:x} "
@@ -1089,6 +1090,7 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
             }
         }
     }
+    if (backstop_read) return stores.clear(), Count(stats.skipped), Note("draw skipped: no video memory for the mirror pages it reads");
     auto issue = [&] {
         RenderProbe::Scope issue_time(RenderProbe::Issue);
         RenderProbe::Cmd(RenderProbe::DrawCall);

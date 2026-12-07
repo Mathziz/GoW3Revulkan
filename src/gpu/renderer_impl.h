@@ -325,6 +325,8 @@ struct Renderer::Impl {
     // `texture`: a texture's range (Check). Its image holds the texels and the mirror needs its bytes only to upload them, so
     // its pages are marked as texture sources (their own chunks, see tex_pages) and not kept: TextureNeedsMirror keeps and
     // stages them for an upload.
+    // Set by Track when a range it read stays on the backstop block (BindForDraw refused): Draw skips the draw. Cleared by Draw.
+    static inline thread_local bool backstop_read = false;
     bool Track(u64 lo, u64 hi, bool texture = false) {
         if (!track || hi <= lo) return false;
         if (boom_on) NoteGpuRead(lo, hi);  // TEMP coverage of the offer
@@ -345,14 +347,24 @@ struct Renderer::Impl {
         if (page_used) {
             const u64 p0 = lo / page, p1 = std::min((hi + page - 1) / page, mirror_size / page);
             if (texture) MarkTexturePages(p0, p1);
-            else
+            else {
+                u64 unbound = p1;  // with the backstop: the first page of the range without memory
                 for (u64 p = p0; p < p1; ++p) {  // the mirror pages this draw reads stay (Reclaim); dropped ones are staged again
                     page_used[p].store(frame, std::memory_order_relaxed);
-                    if (TakeDropped(p)) RestagePage(p);
                     // Read by draws too: bound again, it goes with the pages draws keep (its texture chunk would never empty).
-                    if (const u64 bit = 1ull << (p & 63); tex_pages[p >> 6].load(std::memory_order_relaxed) & bit)
-                        tex_pages[p >> 6].fetch_and(~bit, std::memory_order_relaxed);
+                    const u64 bit = 1ull << (p & 63);
+                    if (tex_pages[p >> 6].load(std::memory_order_relaxed) & bit) tex_pages[p >> 6].fetch_and(~bit, std::memory_order_relaxed);
+                    if (!backstop) {
+                        if (TakeDropped(p)) RestagePage(p);
+                    } else if (unbound == p1 && !(std::atomic_ref(bound[p >> 6]).load(std::memory_order_relaxed) & bit)) {
+                        unbound = p;
+                    }
                 }
+                if (unbound < p1 && !BindForDraw(unbound, p1)) {
+                    backstop_read = true;
+                    last[(last_at + 3) & 3][1] = 0;  // the next draw of this range asks again
+                }
+            }
         }
         const u64 h = ::Gpu::PieceHash::TrackingKey(&key, 8, hi), tag = h ^ frame * 0x9E3779B97F4A7C15ull;
         if (u64& s = seen[h & 4095]; s == tag) return false;
@@ -492,6 +504,7 @@ struct Renderer::Impl {
     // A staging chunk with a VRAM twin (one that could not get VRAM goes without: copied from the host).
     bool HasTwin(u32 chunk) const { return use_stage_dev && chunk < stage_dev.size() && stage_dev[chunk].buf; }
     bool BindPages(u64 lo, u64 hi, std::vector<Span>* missing = nullptr);  // false: some page got no memory (skip writes there)
+    bool BindForDraw(u64 p0, u64 p1);  // Track: memory for the mirror pages [p0, p1) a draw reads; false: some stay on the backstop
     void Flush(VkCommandBuffer c);
     bool SetupMirror(std::string& error);
     void DestroyMirror();  // mirror, its memory, the draw tables' sets
