@@ -3119,6 +3119,10 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
     const u64 dst_hi = dst.base + ((u64)(dst_y + copy_h - 1) * dst.pitch + dst_x + copy_w) * bpp;
     if (src_hi <= src_lo || src_hi > mirror_size || dst_hi <= dst_lo || dst_hi > mirror_size) return false;
     if (src_lo < dst_hi && dst_lo < src_hi) return false;
+    // The copy only reads its source: bound the way reads are (`missing` given), so those pages are not pinned as GPU writes
+    // and Reclaim can still give their memory back once idle. Only the destination is pinned.
+    static thread_local std::vector<Span> src_missing;
+    src_missing.clear();
 #ifndef GOW3_OFFLINE
     if (Gow3::GpuThread::VideoFrameVersion(src.base) || Gow3::GpuThread::VideoFrameVersion(dst.base)) return false;
 #endif
@@ -3208,7 +3212,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 
         // Sub-case C: hot/mixed src -> mirror->mirror copy + BackingPages sync on dst, skip RecordReadback.
         Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
-        if (!BindPages(src_lo, src_hi) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
+        if (!BindPages(src_lo, src_hi, &src_missing) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
         EndRendering();
         Barrier(cmd);
         const VkBufferCopy region{src_lo, dst_lo, copy_bytes};
@@ -3224,7 +3228,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 #endif
 
     Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
-    if (!BindPages(src_lo, src_hi) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
+    if (!BindPages(src_lo, src_hi, &src_missing) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
     EndRendering();
     Barrier(cmd);
     static thread_local std::vector<VkBufferCopy> regions;
