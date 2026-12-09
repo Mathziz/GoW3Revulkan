@@ -515,6 +515,12 @@ struct Renderer::Impl {
     bool BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Span>* missing = nullptr);  // false: some page got no memory (skip writes there)
     u64 pinned_by[u8(BindAccess::Count)]{};  // pages each WritePin caller pinned (bind_lock); Reclaim logs them in debug runs
     u64 pinned_logged = 0;                    // their sum at that log
+    // Debug runs: the generic TryLinearCopyDispatch copies (WritePinCopy) by the first can_sync_guest condition they failed, calls and
+    // bytes; recorders count too. Reclaim logs them with pinned_by.
+    enum class CopyPinWhy : u8 { Worker, Rows, OutsideHeap, NoBacking, Unsynced, Other, Count };
+    std::atomic<u64> copy_pin_calls[u8(CopyPinWhy::Count)]{}, copy_pin_bytes[u8(CopyPinWhy::Count)]{};
+    std::vector<u32> pin_group_first;  // Reclaim, debug runs: chunk c's 8 MB slot groups start at this index
+    std::vector<u8> pin_group_state;   // per group: bit 0 a live page, bit 1 a pinned one
     bool BindForDraw(u64 p0, u64 p1);  // Track: memory for the mirror pages [p0, p1) a draw reads; false: some stay on the backstop
     void Flush(VkCommandBuffer c);
     bool SetupMirror(std::string& error);

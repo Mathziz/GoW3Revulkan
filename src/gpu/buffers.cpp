@@ -593,6 +593,14 @@ void Renderer::Impl::Reclaim() {
                                   "storage images, {} MB linear copies, {} MB dispatch stores)",
                                   pins * page >> 20, mb(BindAccess::WritePinTarget), mb(BindAccess::WritePinStorage), mb(BindAccess::WritePinCopy),
                                   mb(BindAccess::WritePinDispatch)));
+            const auto why = [&](CopyPinWhy w) {
+                return std::format("{} ({} MB)", copy_pin_calls[u8(w)].load(std::memory_order_relaxed), copy_pin_bytes[u8(w)].load(std::memory_order_relaxed) >> 20);
+            };
+            Gow3::Log(std::format("Renderer: linear copies pinned, calls (MB copied) by the first fast-path condition they failed: recorder thread {}, "
+                                  "rows not contiguous {}, outside the texture heap {}, no guest backing {}, unsynced GPU writes or pending readback {}, "
+                                  "trace {}",
+                                  why(CopyPinWhy::Worker), why(CopyPinWhy::Rows), why(CopyPinWhy::OutsideHeap), why(CopyPinWhy::NoBacking),
+                                  why(CopyPinWhy::Unsynced), why(CopyPinWhy::Other)));
         }
     }
     for (size_t k = 0; k < dying_chunks.size();)  // every frame that could reach an emptied chunk has retired
@@ -698,12 +706,29 @@ void Renderer::Impl::Reclaim() {
             live[chunk_class[c]] += chunk_live[c], ++held, quarter += sparse[c], unpinned += !chunk_pinned[c];
         }
     for (u64 k = 0; k < words; ++k) pins += std::popcount(pinned[k] & bound[k]);
+    // Debug runs: the held chunks cut into 8 MB slot groups, and those without a pinned page: what 8 MB chunks would leave drainable at most.
+    std::string groups;
+    if (::Gow3::DebugEnabled()) {
+        constexpr u64 kGroup = 8ull << 20;
+        pin_group_first.assign(n + 1, 0);
+        for (u32 c = 0; c < n; ++c) pin_group_first[c + 1] = pin_group_first[c] + (chunks[c] ? u32(std::max<u64>(chunk_bytes[c] / kGroup, 1)) : 0);
+        pin_group_state.assign(pin_group_first[n], 0);
+        for (u64 w = 0; w < words; ++w)
+            for (u64 bits = bound[w]; bits; bits &= bits - 1) {
+                const u64 i = w * 64 + std::countr_zero(bits);
+                const u32 slot = page_slot[i], c = slot >> 16, last = pin_group_first[c + 1] - pin_group_first[c] - 1;
+                pin_group_state[pin_group_first[c] + std::min(u32(u64(slot & 0xFFFF) * page / kGroup), last)] |= u8(pinned[w] >> (i % 64) & 1 ? 3 : 1);
+            }
+        u32 free_groups = 0, holding = 0;
+        for (const u8 s : pin_group_state) free_groups += !(s & 2), holding += s == 1;
+        groups = std::format("; 8 MB slot groups: {} of {} without pins, {} of those holding pages", free_groups, pin_group_state.size(), holding);
+    }
     Gow3::Log(std::format("Renderer: video memory {} its budget: {} guest mirror pages dropped so far ({} texture sources), {} staged again, {} MB "
                           "given back to the driver; mirror {} MB, {} MB of it texture sources; {} MB and {} MB in use ({} MB written by the GPU), {} of {} "
-                          "chunks a quarter full or less, {} without pins",
+                          "chunks a quarter full or less, {} without pins{}",
                           over ? "over" : "near", reclaimed_pages, reclaimed_texture_pages, restaged_pages.load(std::memory_order_relaxed),
                           returned_bytes >> 20, mirror_chunks.load() >> 20, texture_bytes >> 20, live[0] * page >> 20, live[1] * page >> 20,
-                          pins * page >> 20, quarter, held, unpinned));
+                          pins * page >> 20, quarter, held, unpinned, groups));
 }
 
 // The fullest chunk of the class with a freed slot gives it (bind_lock held): new pages go where most pages are, so the emptiest

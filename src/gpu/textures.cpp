@@ -3240,6 +3240,18 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 
     Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
     if (!BindPages(src_lo, src_hi, BindAccess::ReadOnly) || !BindPages(dst_lo, dst_hi, BindAccess::WritePinCopy)) return false;  // no VRAM for them: the program's own way
+#ifndef GOW3_OFFLINE
+    GOW3_DIAG {
+        using Why = CopyPinWhy;
+        const Why why = in_worker   ? Why::Worker
+                        : !contiguous ? Why::Rows
+                        : !Gow3::GpuThread::InTextureHeap(src_lo, src_hi) || !Gow3::GpuThread::InTextureHeap(dst_lo, dst_hi) ? Why::OutsideHeap
+                        : !Gow3::GuestMemory::Readable(src_lo, copy_bytes) || !Gow3::GuestMemory::HasBacking(dst_lo, dst_hi) ? Why::NoBacking
+                        : stats.trace || boom_on ? Why::Other
+                                                 : Why::Unsynced;  // marked range, pending readback or unsynced GPU writes over src/dst
+        copy_pin_calls[u8(why)].fetch_add(1, std::memory_order_relaxed), copy_pin_bytes[u8(why)].fetch_add(copy_bytes, std::memory_order_relaxed);
+    }
+#endif
     EndRendering();
     Barrier(cmd);
     static thread_local std::vector<VkBufferCopy> regions;
