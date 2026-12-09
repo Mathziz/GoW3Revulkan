@@ -281,6 +281,9 @@ bool Renderer::Impl::Setup(std::string& error) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 12};
         vkCreateQueryPool(dev, &qi, nullptr, &temp_qp);
         vkResetQueryPool(dev, temp_qp, 0, 12);
+        // Written by the render queue and the copy engine (TempProgress): concurrent sharing; zero until a queue gets there.
+        temp_progress = MakeBuffer(kProgressBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, "progress", true);
+        if (temp_progress.ptr) std::memset(temp_progress.ptr, 0, kProgressBytes);
     }
     const VkQueryPoolCreateInfo oqi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_OCCLUSION, 2 * kQueries};
     vkCreateQueryPool(dev, &oqi, nullptr, &query_pool);
@@ -383,6 +386,7 @@ Renderer::~Renderer() {
     vkDestroyPipelineLayout(d->dev, d->layout, nullptr);
     if (d->prof_pool) vkDestroyQueryPool(d->dev, d->prof_pool, nullptr);
     if (d->temp_qp) vkDestroyQueryPool(d->dev, d->temp_qp, nullptr);
+    d->FreeBuffer(d->temp_progress);
     if (d->query_pool) vkDestroyQueryPool(d->dev, d->query_pool, nullptr), d->FreeBuffer(d->cond);
     vkDestroyCommandPool(d->dev, d->cmd_pool, nullptr);
     if (!d->owned) return;
@@ -1474,6 +1478,17 @@ void Renderer::Impl::RelieveMemory() {
                                              "and {} empty texture blocks went back to the driver", flight.frame, BudgetText(), freed, blocks ? "the" : "no"));
 }
 
+void Renderer::Impl::LogTempProgress(u32 seconds) const {
+    const auto at = [&](u64 offset) { return std::atomic_ref(*reinterpret_cast<u32*>(temp_progress.ptr + offset)).load(std::memory_order_acquire); };
+    const u32 waited = u32(flight.frame), start = at(kProgressStart), end = at(kProgressEnd);
+    const char* where = start < waited ? "it has not started (waiting for its semaphores or for memory to be made resident)"
+                        : end < waited ? "it started and has not reached its last command"
+                                       : "it reached its last command";
+    Gow3::Log(std::format("Renderer: GPU progress after {} s waiting for frame {}: {}; the render queue started frame {} and reached the "
+                          "end of frame {}, the copy engine finished frame {}",
+                          seconds, waited, where, start, end, at(kProgressXfer)));
+}
+
 void Renderer::Impl::Retire() {
     if (!flight.busy) {
         DrainRetiredElements();
@@ -1491,6 +1506,7 @@ void Renderer::Impl::Retire() {
         const bool report = seconds == kFirstReportSeconds || seconds == kLastReportSeconds;
         if (seconds == kRelieveSeconds) RelieveMemory();
         if (report) Gow3::Log(std::format("Renderer: the GPU has still not finished frame {} after {} s (video memory {})", flight.frame, seconds, BudgetText()));
+        if ((seconds == kRelieveSeconds || report) && temp_progress.ptr) LogTempProgress(seconds);
 #ifndef GOW3_OFFLINE
         if (seconds == kRelieveSeconds || report) {
             try {
@@ -1922,6 +1938,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     const bool rb_async = r.rbq && rb_total;
     if (r.prof) vkCmdWriteTimestamp2(r.primary, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, r.prof_pool, r.prof_base + 2);
     temp_ts(r.primary, 5), r.TempCheck(r.primary, 7, 0);
+    r.TempProgress(r.primary, Impl::kProgressEnd);
     vkEndCommandBuffer(r.primary);
     // What recording staged (the deferred spans, newly tracked pages) goes to VRAM on the copy engine too, before the tables.
     const bool need_xfer = r.use_stage_dev || !r.direct_tables;
@@ -1935,6 +1952,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     // still reads them), then the texture uploads, which read it (their tiling info goes with the tables, on the second queue).
     vkResetCommandBuffer(r.copy_cmd, 0);
     vkBeginCommandBuffer(r.copy_cmd, &bi);
+    r.TempProgress(r.copy_cmd, Impl::kProgressStart);  // the frame's first command: it runs once the submit's semaphore waits are over
     if (!need_xfer) temp_ts(r.copy_cmd, 0), temp_ts(r.copy_cmd, 1);
     temp_ts(r.copy_cmd, 2), r.TempLabel(r.copy_cmd, "texture uploads");
     GOW3_DIAG r.stats.temp_ms[13] = (double)r.uploads.size();
@@ -1992,6 +2010,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             vkCmdCopyBuffer(r.xfer_cmd, r.tables_host.buf, r.tables.buf, 1, &tc);
         }
         r.TempLabelEnd(r.xfer_cmd), temp_ts(r.xfer_cmd, 1);
+        r.TempProgress(r.xfer_cmd, Impl::kProgressXfer);
         vkEndCommandBuffer(r.xfer_cmd);
     }
     const auto temp_tail = DiagNow();

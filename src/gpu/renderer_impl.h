@@ -261,6 +261,15 @@ struct Renderer::Impl {
     void TempCheck(VkCommandBuffer c, u64 kind, u64 value) {
         if (temp_set_check) temp_set_check(c, reinterpret_cast<void*>(kind << 56 | (frame & 0xFFFFFFull) << 32 | (value & 0xFFFFFFFF)));
     }
+    // Diagnostic (debug runs): the frame number, written by the GPU at `offset` of temp_progress when it gets there, for a
+    // fence wait that never ends (Retire reads it). The barrier's second scope is the host alone, so no later GPU work waits
+    // for it; it makes the write available to the CPU without the fence signal a hung frame never gives.
+    void TempProgress(VkCommandBuffer c, u64 offset) {
+        if (!temp_progress.buf) return;
+        vkCmdFillBuffer(c, temp_progress.buf, offset, sizeof(u32), u32(frame));
+        StageBarrier(c, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    }
+    void LogTempProgress(u32 seconds) const;  // Retire, at its stall reports
     void LoadDeviceFunctions();
     void TempDeviceReport(std::span<const VkQueueFamilyProperties> fp);
     // gpu_thread false: GpuThread::DeviceLost's call from the thread that saw the loss (the presenter's -4), which ends the session
@@ -1185,6 +1194,10 @@ struct Renderer::Impl {
     void CopyQueries(std::pair<u32, u32> range);
     double temp_fence_ms = 0;  // debug: Retire's fence wait
     VkQueryPool temp_qp = VK_NULL_HANDLE;  // debug: per frame slot, 6 timestamps: xfer begin/end, copy begin/end, render end, readback end
+    // Debug: host-coherent, mapped; per offset the last frame that got there (TempProgress): the end of the copy engine's work,
+    // the start of the frame on the render queue (past its semaphore waits), the frame's last command.
+    static constexpr u64 kProgressXfer = 0, kProgressStart = 4, kProgressEnd = 8, kProgressBytes = 16;
+    Buffer temp_progress;
     double tick_ms = 1e-6;                 // a GPU timestamp tick in ms: timestampPeriod ns (1 on NVIDIA, 40 on RADV Raven, issue #37)
     // TEMP perf: GPU timestamps (GOW3_GPU_PROF=1: copy, render and each rendering pass; 2: also each draw), read when the
     // frame retires. Queries per frame: copy start, copy end, frame end, then begin/end pairs.
