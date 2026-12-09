@@ -213,6 +213,9 @@ public:
     std::vector<Image> ReadTextures(bool traced = false);
     Stats& GetStats();
     std::string MemoryBudget() const;  // device-local heaps: in use of the budget (VK_EXT_memory_budget), any thread
+    // A device lost the renderer's own queue calls did not report (the presenter's -4, through GpuThread::DeviceLost), from any
+    // thread not holding the shared queue's lock: a debug run's fault report, unless the renderer logged one already.
+    void ReportDeviceLost(const char* where);
 
 private:
     struct Impl;

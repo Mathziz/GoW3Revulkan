@@ -263,7 +263,9 @@ struct Renderer::Impl {
     }
     void LoadDeviceFunctions();
     void TempDeviceReport(std::span<const VkQueueFamilyProperties> fp);
-    void TempLost(const char* where, VkResult r);
+    // gpu_thread false: GpuThread::DeviceLost's call from the thread that saw the loss (the presenter's -4), which ends the session
+    // itself; the GPU thread and its recorders go on rendering meanwhile.
+    void TempLost(const char* where, VkResult r, bool gpu_thread = true);
     // A queue operation that failed (logged once per place, with the video memory): its semaphores and fence are not signaled,
     // so whatever would wait for them is told not to (Submit), instead of the GPU or this thread waiting for good.
     void QueueError(const char* where, VkResult r);

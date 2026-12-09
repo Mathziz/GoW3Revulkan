@@ -961,11 +961,13 @@ void Renderer::Impl::TempDeviceReport(std::span<const VkQueueFamilyProperties> f
         caps.alpha_to_coverage_enable, caps.color_blend_enable, caps.color_blend_equation, caps.color_write_mask));
 }
 
-void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
+void Renderer::Impl::TempLost(const char* where, VkResult r, bool gpu_thread) {  // TEMP fault
     if (r != VK_ERROR_DEVICE_LOST || temp_lost.exchange(true)) return;
     // Straight to the log: the frame's notes are logged only when its Render returns, which a lost device may never let happen.
     auto note = [](const std::string& s) { LogFeatures("Renderer: TEMP fault: " + s); };
-    note(std::format("{}: device lost at frame {}, mirror at {:#x}", where, frame, mirror_addr));
+    // Another thread leaves the GPU thread's frame counter alone: GpuThread::DeviceLost logs the submit next.
+    note(gpu_thread ? std::format("{}: device lost at frame {}, mirror at {:#x}", where, frame, mirror_addr)
+                    : std::format("{}: device lost, mirror at {:#x}", where, mirror_addr));
     if (temp_get_fault) {
         VkDeviceFaultCountsEXT n{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
         temp_get_fault(dev, &n, nullptr);
@@ -977,7 +979,10 @@ void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
         for (auto& a : addr) {
             const u64 g = a.reportedAddress - mirror_addr;
             note(std::format("address type {} {:#x} precision {:#x}{}", (int)a.addressType, a.reportedAddress, a.addressPrecision,
-                             a.reportedAddress >= mirror_addr && g < mirror_size ? std::format(" = guest {:#x}, page bound {}", g, bound[g / page / 64] >> (g / page % 64) & 1) : ""));
+                             a.reportedAddress >= mirror_addr && g < mirror_size
+                                 ? std::format(" = guest {:#x}, page bound {}", g, std::atomic_ref(bound[g / page / 64]).load(std::memory_order_relaxed) >> (g / page % 64) & 1)
+                                 : ""));
+            if (!gpu_thread) continue;  // the resources named below change on the GPU thread and its recorders, unlocked
             // Every binding over the faulting range, then the nearest ones below and above it, with the resource still holding the handle.
             auto name = [&](u64 h) -> std::string {
                 auto is = [&](auto x) { return x && (u64)x == h; };
@@ -1025,9 +1030,13 @@ void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
         }
         for (auto& v : vendor) note(std::format("vendor '{}' code {:#x} data {:#x}", v.description, v.vendorFaultCode, v.vendorFaultData));
     }
-    if (temp_get_checks)
+    // Another thread reads only the shared queue's, while its lock is free: the GPU thread submits to the copy queues without one,
+    // and when stuck in a queue call it holds this one.
+    std::unique_lock shared_queue(*queue_lock, std::defer_lock);
+    if (temp_get_checks && !gpu_thread && !shared_queue.try_lock()) note("checkpoints not read: the shared queue is in use");
+    else if (temp_get_checks)
         for (VkQueue q : {queue, xfer, rbq}) {
-            if (!q) continue;
+            if (!q || (!gpu_thread && q != queue)) continue;
             u32 c = 0;
             temp_get_checks(q, &c, nullptr);
             std::vector<VkCheckpointDataNV> d(c, {VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV});
@@ -1036,7 +1045,9 @@ void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
                 note(std::format("queue {} stage {:#x} checkpoint {:#x}", q == queue ? "main" : q == xfer ? "xfer" : "readback", (u32)x.stage, (u64)x.pCheckpointMarker));
         }
 #ifndef GOW3_OFFLINE
-    Gow3::GpuThread::DeviceLost(where);
+    if (gpu_thread) Gow3::GpuThread::DeviceLost(where);
 #endif
 }
+
+void Renderer::ReportDeviceLost(const char* where) { d->TempLost(where, VK_ERROR_DEVICE_LOST, false); }
 } // namespace Gpu

@@ -572,6 +572,7 @@ void AwaitCopies() {
 
 void DeviceLost(const char* where) {
     if (device_lost.test_and_set(std::memory_order_acq_rel)) return;
+    if (auto* r = live.load(std::memory_order_acquire)) r->ReportDeviceLost(where);  // the presenter's -4 never reaches TempLost
     Log(std::format("GPU thread: device lost ({}) during submit {}; the session ends once the log and the session archive are written",
                     where, busy_frame.load(std::memory_order_relaxed)));
     if (!Window::RequestQuit()) Log("GPU thread: the quit request could not be queued; closing the window ends the session");
