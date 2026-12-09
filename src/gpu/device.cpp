@@ -38,7 +38,7 @@ const char* DeviceTypeName(VkPhysicalDeviceType type) {
 } // namespace
 
 void Check(VkResult result, const char* what) {
-    if (result < 0) throw std::runtime_error(std::format("{} failed: {}", what, int(result)));
+    if (result < 0) throw Error(result, std::format("{} failed: {}", what, int(result)));
 }
 
 const Device& Get() { return context; }

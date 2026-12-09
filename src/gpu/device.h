@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "orbis/common/types.h"
@@ -111,5 +112,10 @@ struct Device {
 void Initialize(SDL_Window* window);
 const Device& Get();
 std::mutex& QueueMutex();  // every use of the shared queue (renderer and presentation threads)
+// What Check throws: the message names the call and its code, `result` keeps the code for a catch that tells device loss apart.
+struct Error : std::runtime_error {
+    VkResult result;
+    Error(VkResult code, const std::string& what) : std::runtime_error(what), result(code) {}
+};
 void Check(VkResult result, const char* what);
 } // namespace Gow3::Vulkan

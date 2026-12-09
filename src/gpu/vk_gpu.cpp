@@ -1921,8 +1921,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     // GPU writes that bypass BindPages can land on a page that never got memory, i.e. in the shared backstop block, and
     // without sparseResidencyAliased the spec promises nothing about what its pages read then: zeroed again regularly too.
     constexpr u64 kBackstopRezeroFrames = 60;
-    if (r.backstop_buf && r.frame % kBackstopRezeroFrames == 0) r.backstop_dirty = true;
-    if (r.backstop_dirty && r.backstop_buf) {
+    if (r.backstop_buf && (r.backstop_dirty || r.frame % kBackstopRezeroFrames == 0)) {
         // Pages without memory share the backstop block (the VRAM was full last frame): whatever may have reached it is zeroed
         // again, after all the work before and before this frame's.
         Impl::StageBarrier(r.copy_cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
