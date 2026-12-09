@@ -159,11 +159,13 @@ jobs:
           if (-not $cmake.Contains('-flto=thin')) { throw 'Expected the local ThinLTO configuration' }
           $ciProject = @(
             'project(gow3_recomp LANGUAGES C CXX)',
-            'set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3")',
-            'set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3")'
+            'set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 /Z7")',
+            'set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 /Z7")'
           ) -join "`n"
           $cmake = $cmake.Replace('project(gow3_recomp LANGUAGES C CXX)', $ciProject)
-          $cmake = $cmake.Replace('-flto=thin', '-flto=full').Replace('add_link_options(', 'add_link_options(/opt:lldlto=3 ')
+          # gow3.pdb for crash and hang dumps: /DEBUG turns lld-link's /OPT:REF and /OPT:ICF off, so they stay explicit, and
+          # /PDBALTPATH records only the file name in the executable.
+          $cmake = $cmake.Replace('-flto=thin', '-flto=full').Replace('add_link_options(', 'add_link_options(/opt:lldlto=3 /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB% ')
           Set-Content -LiteralPath CMakeLists.txt -Value $cmake
           $ivyBridge = $env:VARIANT -eq 'ivybridge'
           $noUpdater = $env:PACKAGE_SUFFIX -eq '-NoUpdater'
@@ -180,12 +182,17 @@ jobs:
               -not $buildRules.Contains('/opt:lldlto=3')) {
             throw 'Expected O3 and full LTO with optimization level 3 in CI'
           }
+          if (-not $commands.Contains('/Z7') -or -not $buildRules.Contains('/DEBUG:FULL') -or
+              -not (Test-Path -LiteralPath "$buildDir/bin/gow3.pdb" -PathType Leaf)) {
+            throw 'Expected /Z7, /DEBUG:FULL and gow3.pdb next to gow3.exe in CI'
+          }
           $cpu = if ($ivyBridge) { 'ivybridge' } else { 'x86-64-v3' }
           foreach ($entry in ($commands | ConvertFrom-Json)) {
             if ($entry.file -match '\.(c|cpp)$' -and $entry.command -notlike "* /clang:-march=$cpu *") {
               throw "Expected CPU target $cpu for $($entry.file)"
             }
           }
+          "pdb=$buildDir/bin/gow3.pdb" >> $env:GITHUB_OUTPUT
           sccache --show-stats
       - name: Package Windows executables with the licenses, the third-party notices and the shader recipes
         id: package
@@ -255,6 +262,14 @@ jobs:
         with:
           path: ${{ steps.package.outputs.zip }}
           archive: false
+          if-no-files-found: error
+          retention-days: 14
+      # The symbols stay out of the player ZIP, and the name keeps them out of the publish job's GOW3*.zip download.
+      - name: Upload Windows PDB
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdb-windows-${{ matrix.variant }}${{ env.PACKAGE_SUFFIX }}
+          path: ${{ steps.build.outputs.pdb }}
           if-no-files-found: error
           retention-days: 14
       - name: Upload legacy-named Windows ZIP
