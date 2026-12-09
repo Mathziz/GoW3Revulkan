@@ -159,13 +159,14 @@ jobs:
           if (-not $cmake.Contains('-flto=thin')) { throw 'Expected the local ThinLTO configuration' }
           $ciProject = @(
             'project(gow3_recomp LANGUAGES C CXX)',
-            'set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 /Z7")',
-            'set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 /Z7")'
+            'set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 -gline-tables-only")',
+            'set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG /clang:-O3 -gline-tables-only")'
           ) -join "`n"
           $cmake = $cmake.Replace('project(gow3_recomp LANGUAGES C CXX)', $ciProject)
-          # gow3.pdb for crash and hang dumps: /DEBUG turns lld-link's /OPT:REF and /OPT:ICF off, so they stay explicit, and
-          # /PDBALTPATH records only the file name in the executable.
-          $cmake = $cmake.Replace('-flto=thin', '-flto=full').Replace('add_link_options(', 'add_link_options(/opt:lldlto=3 /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB% ')
+          # gow3.pdb for crash and hang dumps, with function names and lines only: full CodeView (/Z7) with /DEBUG:FULL and ICF
+          # kept the full-LTO link running for 36 minutes (run 48255265990). /DEBUG turns lld-link's /OPT:REF off, so it stays
+          # explicit, and /PDBALTPATH records only the file name in the executable.
+          $cmake = $cmake.Replace('-flto=thin', '-flto=full').Replace('add_link_options(', 'add_link_options(/opt:lldlto=3 /DEBUG /OPT:REF /OPT:NOICF /PDBALTPATH:%_PDB% ')
           Set-Content -LiteralPath CMakeLists.txt -Value $cmake
           $ivyBridge = $env:VARIANT -eq 'ivybridge'
           $noUpdater = $env:PACKAGE_SUFFIX -eq '-NoUpdater'
@@ -182,9 +183,9 @@ jobs:
               -not $buildRules.Contains('/opt:lldlto=3')) {
             throw 'Expected O3 and full LTO with optimization level 3 in CI'
           }
-          if (-not $commands.Contains('/Z7') -or -not $buildRules.Contains('/DEBUG:FULL') -or
+          if (-not $commands.Contains('-gline-tables-only') -or -not $buildRules.Contains('/DEBUG') -or
               -not (Test-Path -LiteralPath "$buildDir/bin/gow3.pdb" -PathType Leaf)) {
-            throw 'Expected /Z7, /DEBUG:FULL and gow3.pdb next to gow3.exe in CI'
+            throw 'Expected -gline-tables-only, /DEBUG and gow3.pdb next to gow3.exe in CI'
           }
           $cpu = if ($ivyBridge) { 'ivybridge' } else { 'x86-64-v3' }
           foreach ($entry in ($commands | ConvertFrom-Json)) {
