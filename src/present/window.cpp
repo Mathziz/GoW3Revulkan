@@ -412,6 +412,12 @@ bool RequestJitRestart() { return RequestRestart(Config{}, true); }
 bool RequestSaveImport() { return RequestTool(ToolRequest::Import); }
 bool RequestResetSettings() { return RequestTool(ToolRequest::Reset); }
 
+bool RequestQuit() {
+    SDL_Event event{};
+    event.type = SDL_EVENT_QUIT;
+    return SDL_PushEvent(&event);
+}
+
 void NotifyMainMenuReady() {
     static std::atomic_flag queued;
     if (queued.test_and_set()) return;

@@ -19,6 +19,7 @@
 #include "orbis/core/linker.h"
 #include "orbis/core/platform.h"
 #include "present/presenter.h"
+#include "present/window.h"
 #include "gpu/buffers.h"
 #include "gpu/piece_hash.h"
 #include "gpu/vk_gpu.h"
@@ -59,6 +60,7 @@ std::atomic<u64> submitted{0};
 std::atomic<u64> copied{0};  // the last submit whose memory the renderer has staged (BeginFrame)
 u64 resting[2];              // SetSpareArenas (game main thread, like Submit and AwaitCopies)
 std::atomic<bool> cinematic_active{false};
+std::atomic_flag device_lost;  // DeviceLost: the GPU results of every frame from then on are undefined
 
 // The renderer, created on the GPU thread at the first submit after the window's device exists. GOW3_NULL_GPU=1 keeps
 // the GPU null (fences only). Never destroyed: process exit tears the device down.
@@ -526,10 +528,13 @@ void Submit(std::span<const u32* const> buffers, std::span<const u32> dwords) {
           GOW3_DIAG rec.rendered = Clock();
           const auto waits = temp_waits;
           Gpu::frame_phase.store("running the frame's fences and labels", std::memory_order_relaxed);
-          if (effects)
-              for (const u32* h : *effects) Execute(*h, h + 1, (*h >> 16 & 0x3fff) + 1);
-          else
-              for (auto [dcb, size] : copy) Process(dcb, size);
+          // A frame of a lost device never reaches the GPU: the game must not see it done while the session closes.
+          if (!device_lost.test(std::memory_order_acquire)) {
+              if (effects)
+                  for (const u32* h : *effects) Execute(*h, h + 1, (*h >> 16 & 0x3fff) + 1);
+              else
+                  for (auto [dcb, size] : copy) Process(dcb, size);
+          }
           GOW3_DIAG {
               rec.label_waits = u32(temp_waits.n - waits.n), rec.label_wait_ms = float(temp_waits.ms - waits.ms), rec.processed = Clock();
               Recorder::frames.Commit();
@@ -563,6 +568,13 @@ void AwaitCopies() {
     }
     GOW3_DIAG temp_held.fetch_add(1, std::memory_order_relaxed),
         temp_held_us.fetch_add(u64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
+}
+
+void DeviceLost(const char* where) {
+    if (device_lost.test_and_set(std::memory_order_acq_rel)) return;
+    Log(std::format("GPU thread: device lost ({}) during submit {}; the session ends once the log and the session archive are written",
+                    where, busy_frame.load(std::memory_order_relaxed)));
+    if (!Window::RequestQuit()) Log("GPU thread: the quit request could not be queued; closing the window ends the session");
 }
 
 // ---- Display ----

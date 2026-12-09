@@ -25,6 +25,9 @@ void Submit(std::span<const u32* const> buffers, std::span<const u32> dwords);
 void AwaitCopies();
 // The arena descriptors FlipArenas holds aside this pass (the half, the 1 MB one), from the game's main thread: regions too.
 void SetSpareArenas(u64 half, u64 small);
+// The first VK_ERROR_DEVICE_LOST, from any thread (the presenter, the renderer's queue calls): nothing recovers the device, so the
+// session ends as closing the window does, and no frame from then on reports its fences or labels to the game.
+void DeviceLost(const char* where);
 
 // ---- Display ----
 // The image the renderer drew at a display buffer's guest address; callable from any thread.

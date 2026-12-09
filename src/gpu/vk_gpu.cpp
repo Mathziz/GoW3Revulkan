@@ -1488,7 +1488,12 @@ void Renderer::Impl::Retire() {
     for (u32 seconds = 0; (waited = vkWaitForFences(dev, 1, &flight.fence, VK_TRUE, 1'000'000'000ull)) == VK_TIMEOUT;)
         if (++seconds == 2) RelieveMemory();
     TempLost("fence", waited), temp_call = nullptr;
-    if (waited != VK_SUCCESS) QueueError("fence wait", waited);
+    if (waited != VK_SUCCESS) {
+        QueueError("fence wait", waited);
+        flight.back.clear(), flight.queries = 0;  // the readback and query copies of a frame not waited for hold no data for the guest
+        // A lost device signals nothing again: no fence reset, nothing retired (TempLost has ended the session).
+        if (waited == VK_ERROR_DEVICE_LOST) return;
+    }
     GOW3_DIAG temp_fence_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - temp_t0).count();
     vkResetFences(dev, 1, &flight.fence);
     flight.busy = false;
@@ -1984,6 +1989,8 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         temp_call = "xfer submit", xfer_result = vkQueueSubmit(r.xfer, 1, &xi, VK_NULL_HANDLE), temp_call = nullptr;
         r.TempLost("xfer submit", xfer_result);
         if (xfer_result != VK_SUCCESS) r.QueueError("upload submit", xfer_result);
+        // A lost device runs and signals nothing: no later bind, submit or wait (TempLost has ended the session).
+        if (xfer_result == VK_ERROR_DEVICE_LOST) return;
     }
     // This frame goes to the GPU before the wait for the frame before (the frame in flight, which records nothing more),
     // so the GPU goes on to it without a gap. The frame's fence: the readback's, which waits for the frame.
@@ -2041,6 +2048,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
                 // frame's copies to the newly bound pages reached the backstop or nothing: their bytes are offered again, and
                 // the backstop is zeroed next frame.
                 r.QueueError("binding guest memory pages", bound);
+                if (bound == VK_ERROR_DEVICE_LOST) return;
                 si.waitSemaphoreCount = --wait_count, r.backstop_dirty = r.binds_failed = true;
                 for (const VkSparseMemoryBind& b : r.pending_binds)
                     if (b.memory != r.backstop) r.Unstage(b.resourceOffset, b.resourceOffset + b.size);
@@ -2053,6 +2061,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         r.TempLost("submit", submitted);
         if (submitted != VK_SUCCESS) {
             r.QueueError("frame submit", submitted);
+            if (submitted == VK_ERROR_DEVICE_LOST) return;
             if (!rb_async) signaled = vkQueueSubmit(r.queue, 0, nullptr, r.fence) == VK_SUCCESS;  // the fence at least, after the work before
         }
     }
@@ -2062,7 +2071,11 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         const VkSubmitInfo ri{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, submitted == VK_SUCCESS ? 1u : 0u, &r.rendered, &rb_wait_stage, 1, &r.rb_cmd};
         temp_call = "readback submit", submitted = vkQueueSubmit(r.rbq, 1, &ri, r.fence), temp_call = nullptr;
         r.TempLost("readback submit", submitted);
-        if (submitted != VK_SUCCESS) r.QueueError("readback submit", submitted), signaled = vkQueueSubmit(r.rbq, 0, nullptr, r.fence) == VK_SUCCESS;
+        if (submitted != VK_SUCCESS) {
+            r.QueueError("readback submit", submitted);
+            if (submitted == VK_ERROR_DEVICE_LOST) return;
+            signaled = vkQueueSubmit(r.rbq, 0, nullptr, r.fence) == VK_SUCCESS;
+        }
     }
     const auto temp_submitted = DiagNow();
     r.Retire();

@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
+#include "gpu/gpu_thread.h"
 #include "main/host.h"
 
 // ---- Shared live Vulkan instance, window surface and device ----
@@ -962,8 +963,8 @@ void Renderer::Impl::TempDeviceReport(std::span<const VkQueueFamilyProperties> f
 
 void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
     if (r != VK_ERROR_DEVICE_LOST || temp_lost.exchange(true)) return;
-    std::scoped_lock lock(note_lock);
-    auto note = [&](std::string s) { stats.notes.push_back("TEMP fault: " + std::move(s)); };
+    // Straight to the log: the frame's notes are logged only when its Render returns, which a lost device may never let happen.
+    auto note = [](const std::string& s) { LogFeatures("Renderer: TEMP fault: " + s); };
     note(std::format("{}: device lost at frame {}, mirror at {:#x}", where, frame, mirror_addr));
     if (temp_get_fault) {
         VkDeviceFaultCountsEXT n{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
@@ -1034,5 +1035,8 @@ void Renderer::Impl::TempLost(const char* where, VkResult r) {  // TEMP fault
             for (auto& x : d)
                 note(std::format("queue {} stage {:#x} checkpoint {:#x}", q == queue ? "main" : q == xfer ? "xfer" : "readback", (u32)x.stage, (u64)x.pCheckpointMarker));
         }
+#ifndef GOW3_OFFLINE
+    Gow3::GpuThread::DeviceLost(where);
+#endif
 }
 } // namespace Gpu

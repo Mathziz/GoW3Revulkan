@@ -24,6 +24,8 @@ bool RequestSettingsRestart(const Config& config);
 bool RequestJitRestart();
 bool RequestSaveImport();
 bool RequestResetSettings();
+// Ends the session as closing the window does (log, session archive, exit); callable from any thread.
+bool RequestQuit();
 void NotifyMainMenuReady();
 // True when this process is such a restart; the request is consumed, so later restarts are AOT again.
 bool TakeJitOnce();
