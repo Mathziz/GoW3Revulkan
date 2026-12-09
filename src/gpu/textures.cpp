@@ -3162,10 +3162,15 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
             return (!unsynced_only || !w.guest_synced) && w.lo < hi && w.hi > lo;
         });
     };
+    // The deferred spans themselves, not the range from the first to the last: with the spare arenas the prepared half and the
+    // 1 MB arena often sit in blocks gigabytes apart, and that range held the whole texture heap (every copy there got pinned).
+    auto over_deferred = [&](u64 lo, u64 hi) {
+        return std::any_of(deferred, deferred + deferred_n, [&](const Deferred& s) { return lo < s.hi && s.lo < hi; });
+    };
     const bool can_sync_guest =
         contiguous && !stats.trace && !boom_on && !in_worker &&
         Gow3::GpuThread::InTextureHeap(src_lo, src_hi) && Gow3::GpuThread::InTextureHeap(dst_lo, dst_hi) &&
-        !(src_lo < marked_hi && marked_lo < src_hi) && !(dst_lo < marked_hi && marked_lo < dst_hi) &&
+        !over_deferred(src_lo, src_hi) && !over_deferred(dst_lo, dst_hi) &&
         std::none_of(flight.back.begin(), flight.back.end(), [&](const VkBufferCopy& cf) {
             const u64 clo = cf.srcOffset, chi = clo + cf.size;
             return (clo < src_hi && chi > src_lo) || (clo < dst_hi && chi > dst_lo);
@@ -3248,7 +3253,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
                         : !Gow3::GpuThread::InTextureHeap(src_lo, src_hi) || !Gow3::GpuThread::InTextureHeap(dst_lo, dst_hi) ? Why::OutsideHeap
                         : !Gow3::GuestMemory::Readable(src_lo, copy_bytes) || !Gow3::GuestMemory::HasBacking(dst_lo, dst_hi) ? Why::NoBacking
                         : stats.trace || boom_on ? Why::Other
-                                                 : Why::Unsynced;  // marked range, pending readback or unsynced GPU writes over src/dst
+                                                 : Why::Unsynced;  // a deferred span, pending readback or unsynced GPU writes over src/dst
         copy_pin_calls[u8(why)].fetch_add(1, std::memory_order_relaxed), copy_pin_bytes[u8(why)].fetch_add(copy_bytes, std::memory_order_relaxed);
     }
 #endif
