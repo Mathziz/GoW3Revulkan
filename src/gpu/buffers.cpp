@@ -370,7 +370,7 @@ void Renderer::Impl::DestroyMirror() {
     vkDestroyBuffer(dev, mirror, nullptr);
     if (backstop_buf) vkDestroyBuffer(dev, backstop_buf, nullptr);
     for (auto m : chunks) vkFreeMemory(dev, m, nullptr);
-    for (auto [f, m] : dying_chunks) vkFreeMemory(dev, m, nullptr);
+    for (const DyingChunk& d : dying_chunks) vkFreeMemory(dev, d.memory, nullptr);
     if (backstop) vkFreeMemory(dev, backstop, nullptr);
     vkDestroyDescriptorPool(dev, table_pool, nullptr), vkDestroyDescriptorSetLayout(dev, table_layout, nullptr);
 }
@@ -474,19 +474,23 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Sp
     bool all = true;
     {
         std::scoped_lock bind(bind_lock);
+        const bool pressed = page_used && Level() != MemLevel::Room;
         for (u64 p = lo / page * page, end = std::min(hi, mirror_size); p < end; p += page) {
             const u64 i = p / page;
-            if (page_used) {
-                page_used[i].store(frame, std::memory_order_relaxed);
-                if (access != BindAccess::ReadOnly && !(pinned[i / 64] >> i % 64 & 1))  // kept from Reclaim for good
-                    pinned[i / 64] |= 1ull << i % 64, ++pinned_by[u8(access)];
-            }
             u64& word = bound[i / 64];
             const u64 bit = 1ull << (i % 64);
+            if (page_used) {
+                page_used[i].store(frame, std::memory_order_relaxed);
+                if (access != BindAccess::ReadOnly && !(pinned[i / 64] & bit)) {  // kept from Reclaim for good
+                    pinned[i / 64] |= bit, ++pinned_by[u8(access)];
+                    if (word & bit) ++chunk_pinned[page_slot[i] >> 16];
+                }
+            }
             if (word & bit) continue;
             // Texture sources and the rest fill chunks of their own: a freed slot of the page's class, its chunk being filled, a
             // new one, and only when the driver refuses that, a slot the other class freed.
             const u32 cls = tex_pages && (tex_pages[i / 64].load(std::memory_order_relaxed) & bit) ? 1 : 0;
+            if (pressed) ++slot_demand[cls];
             u32 chunk = ~0u;
             u64 offset = 0;
             if (free_count[cls] && TakeSlot(cls, chunk, offset)) {
@@ -496,7 +500,8 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Sp
                 // After a refusal the pages left in this range would need the same chunk: none is asked for again.
                 if (VkDeviceMemory m = all ? AllocateChunk(size) : VK_NULL_HANDLE) {
                     fill[cls] = u32(chunks.size()), fill_used[cls] = 0, fill_cap[cls] = size;
-                    chunks.push_back(m), chunk_live.push_back(0), chunk_bytes.push_back(size), chunk_class.push_back(u8(cls)), mirror_chunks += size;
+                    chunks.push_back(m), chunk_live.push_back(0), chunk_pinned.push_back(0), chunk_bytes.push_back(size), chunk_class.push_back(u8(cls)),
+                        mirror_chunks += size;
                     chunk_free.emplace_back();
                     budget_stale.store(true, std::memory_order_relaxed);  // the next frame looks at the budget at once
                 } else if (free_count[cls ^ 1] && TakeSlot(cls ^ 1, chunk, offset)) {
@@ -512,7 +517,10 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Sp
             if (chunk == ~0u) chunk = fill[cls], offset = fill_used[cls], fill_used[cls] += page;
             std::atomic_ref(word).fetch_or(bit, std::memory_order_relaxed);  // Track reads it without bind_lock
             ++chunk_live[chunk];
-            if (page_used) page_slot[i] = chunk << 16 | u32(offset / page);
+            if (page_used) {
+                page_slot[i] = chunk << 16 | u32(offset / page);
+                if (pinned[i / 64] & bit) ++chunk_pinned[chunk];  // pinned by a WritePin call whose bind was refused
+            }
             if (TakeDropped(i)) restage.push_back(i);
             const VkDeviceMemory m = chunks[chunk];
             if (const auto u = unbinds.find(p); u != unbinds.end()) {  // unbound by Reclaim this frame: that bind takes the slot instead
@@ -558,14 +566,18 @@ bool Renderer::Impl::BindForDraw(u64 p0, u64 p1) {
 }
 
 // Mirror pages unused for a while give their memory back while video memory is near (within an eighth of a heap) or over its
-// budget (see page_used and SampleBudget). Near it, other pages go after 240 idle frames
-// and texture sources (class 1) 16 after their upload, at most 1024 pages a frame; over it, after 8 and 4, at most 4096.
-// Pages of a chunk a quarter full or less, and pages draws read in a texture chunk, go after 4. GPU writes (their bytes are
-// only in the mirror) stay pinned for good; pages offered every frame or waiting for their copy are looked at again later.
-// A dropped page keeps its tracking (see `dropped`), and a chunk left empty goes back to the driver 4 frames later.
+// budget (see page_used and SampleBudget). A chunk goes back to the driver only once empty, so the pass drains whole chunks:
+// outside the fills, without a pinned page (GPU writes, whose bytes only the mirror holds, stay for good), every live page idle
+// and droppable; a quarter full or less first, then the emptiest. Dropping the idle pages of chunks that pins keep alive gave
+// nothing back and staged nearly all of them again (232c8f6 at 06:40: 38131 dropped, 37540 staged again). Single pages go only
+// as holes for the slots the last frame's binds found neither free nor in the fill (slot_demand), from the fullest chunks of
+// the class, as TakeSlot fills them. Idle: near the budget 240 frames (texture sources 16), over it 8 (4); pages of a chunk a
+// quarter full or less, and pages draws read in a texture chunk, 4. A page offered every frame or waiting for its copy is looked
+// at again later. A dropped page keeps its tracking (see `dropped`), and an emptied chunk is freed 4 frames later.
 void Renderer::Impl::Reclaim() {
     if (!page_used) return;
     std::scoped_lock bind(bind_lock);
+    const u64 demand[2]{std::exchange(slot_demand[0], 0), std::exchange(slot_demand[1], 0)};  // the last frame's, used once
     // Binds the last frame could not submit go again with this one (Submit): until they do, no slot is freed or chunk returned.
     if (binds_failed) return;
     // Debug runs: the pages each GPU write caller pinned, whenever their sum grew by 16 MB (pins never go away, so what an
@@ -584,100 +596,114 @@ void Renderer::Impl::Reclaim() {
         }
     }
     for (size_t k = 0; k < dying_chunks.size();)  // every frame that could reach an emptied chunk has retired
-        if (frame - dying_chunks[k].first >= 4) vkFreeMemory(dev, dying_chunks[k].second, nullptr), dying_chunks[k] = dying_chunks.back(), dying_chunks.pop_back();
-        else ++k;
+        if (const DyingChunk& d = dying_chunks[k]; frame - d.frame >= 4)
+            vkFreeMemory(dev, d.memory, nullptr), returned_bytes += d.bytes, dying_chunks[k] = dying_chunks.back(), dying_chunks.pop_back();
+        else
+            ++k;
     const MemLevel level = Level();
     if (level == MemLevel::Room || chunks.empty()) return;
     const bool over = level == MemLevel::Over;
-    // Over the budget, every page the last 8 frames did not read goes (the frames in flight read none of them), up to 256 MB
-    // a frame; near it, the pages unused for 4 seconds (the area a scene change left behind) and texture sources, read only
-    // by their upload, 16 frames after it. 120 and 900 frames, 16 MB a frame, kept the old area while the new one came in.
     const u32 idle[2]{over ? 8u : 240u, over ? 4u : 16u};
-    const size_t cap = over ? 4096 : 1024;
-    // Pages that keep a chunk from emptying go 4 frames after their last use (every frame that read them has retired): those
-    // of a chunk at most a quarter full (BindPages fills the fullest first, so it drains), and pages draws read in a texture
-    // chunk (a texture source shares its 64 KB with buffers: bound again, it goes to a buffer chunk). Taking only the pages
-    // idle for 120 frames, the 24-minute session kept its mirror at 608 MB, then 704, with 32 MB given back, and froze.
-    sparse.assign(chunks.size(), 0);
-    for (size_t k = 0; k < chunks.size(); ++k)
-        sparse[k] = chunks[k] && k != fill[0] && k != fill[1] && u64(chunk_live[k]) * 4 * page <= chunk_bytes[k];
+    u64 budget = over ? 4096 : 1024;  // pages this pass may drop
+    const u32 n = u32(chunks.size());
+    sparse.assign(n, 0);
+    for (u32 c = 0; c < n; ++c) sparse[c] = chunks[c] && c != fill[0] && c != fill[1] && u64(chunk_live[c]) * 4 * page <= chunk_bytes[c];
+    // The idle unpinned pages, grouped by chunk: chunk c's are reclaim_order[reclaim_first[c] .. reclaim_first[c + 1]).
     const u64 words = bound.size();
-    // Pages the GPU wrote stay pinned for good. Unpinning them 600 frames after their last use froze every session 20 to 30 s
-    // in (frames 1000 to 2000, under the budget, the GPU never finishing): some GPU writes reach those pages without going
-    // through BindPages, so their use is not seen, and an unbound page took them.
-    std::vector<u64>& freed = reclaim_freed;  // mirror page indices released this frame (ascending per pass)
+    const auto each_idle = [&](auto&& f) {
+        for (u64 w = 0; w < words; ++w)
+            for (u64 bits = bound[w] & ~pinned[w]; bits; bits &= bits - 1) {
+                const u64 i = w * 64 + std::countr_zero(bits);
+                const u32 c = page_slot[i] >> 16, cls = chunk_class[c];
+                const bool stray = cls == 1 && !(tex_pages[w].load(std::memory_order_relaxed) >> i % 64 & 1);
+                if (frame - page_used[i].load(std::memory_order_relaxed) >= (sparse[c] || stray ? 4u : idle[cls])) f(i, c);
+            }
+    };
+    reclaim_first.assign(n + 1, 0);
+    each_idle([&](u64, u32 c) { ++reclaim_first[c + 1]; });
+    for (u32 c = 0; c < n; ++c) reclaim_first[c + 1] += reclaim_first[c];
+    reclaim_order.resize(reclaim_first[n]);
+    reclaim_mark.assign(reclaim_first.begin(), reclaim_first.begin() + n);  // placement cursors, then chunks this pass looked at
+    each_idle([&](u64 i, u32 c) { reclaim_order[reclaim_mark[c]++] = u32(i); });
+    reclaim_mark.assign(n, 0);
+    const auto idle_count = [&](u32 c) { return reclaim_first[c + 1] - reclaim_first[c]; };
+    const auto refused = [&](u32 i) {  // offered every frame or waiting for its copy: looked at again later
+        if (!droppable || droppable(u64(i) * page, u64(i + 1) * page)) return false;
+        page_used[i].store(frame, std::memory_order_relaxed);
+        return true;
+    };
+    std::vector<u64>& freed = reclaim_freed;  // mirror page indices released this pass
     freed.clear();
-    for (u64 n = 0; n < words && freed.size() < cap; ++n, reclaim_cursor = (reclaim_cursor + 1) % words) {
-        const u64 word = reclaim_cursor;
-        u64 idle_bits = 0;  // the word's pages unused long enough
-        for (u64 bits = bound[word] & ~pinned[word]; bits; bits &= bits - 1) {
-            const u64 i = word * 64 + std::countr_zero(bits);
-            const u32 c = page_slot[i] >> 16, cls = chunk_class[c];
-            const bool stray = cls == 1 && !(tex_pages[word].load(std::memory_order_relaxed) >> i % 64 & 1);
-            if (frame - page_used[i].load(std::memory_order_relaxed) >= (sparse[c] || stray ? 4u : idle[cls])) idle_bits |= 1ull << i % 64;
+    const auto drop = [&](u64 i) {
+        const u64 p = i * page, bit = 1ull << i % 64;
+        const u32 slot = page_slot[i], c = slot >> 16, cls = chunk_class[c];
+        for (u64 a = p; a < p + page && a >> 12 < kPieces; a += 0x1000) written[a >> 12] = 0;  // staged again in full
+        unbinds[p] = pending_binds.size();
+        pending_binds.push_back({p, page, backstop, backstop ? p % backstop_size : 0, 0});  // the backstop, or none (residency)
+        freed.push_back(i), reclaimed_texture_pages += cls, --budget;
+        if (pinned[i / 64] & bit) --chunk_pinned[c];
+        if (--chunk_live[c] == 0 && c != fill[0] && c != fill[1]) {  // emptied (not a chunk still being filled): back to the driver
+            dying_chunks.push_back({frame, chunks[c], chunk_bytes[c]}), chunks[c] = VK_NULL_HANDLE;
+            mirror_chunks -= chunk_bytes[c];
+            free_count[cls] -= chunk_free[c].size(), std::vector<u16>().swap(chunk_free[c]);
+        } else {
+            chunk_free[c].push_back(u16(slot & 0xFFFF)), ++free_count[cls];
         }
-        // One droppable() call per run of contiguous idle pages (it only reads the guest pages' state, so a run is droppable
-        // when each of its pages is); a refused run is asked page by page, so one page offered every frame keeps only itself.
-        while (idle_bits && freed.size() < cap) {
-            const u32 first = std::countr_zero(idle_bits);
-            const u32 len = u32(std::min<u64>(std::countr_one(idle_bits >> first), cap - freed.size()));
-            const u64 run = (len == 64 ? ~0ull : (1ull << len) - 1) << first, i0 = word * 64 + first, p0 = i0 * page;
-            idle_bits &= ~run;
-            u64 take = run;
-            if (droppable && !droppable(p0, p0 + len * page)) {  // offered every frame or waiting for its copy: looked at again later
-                take = 0;
-                for (u32 k = 0; k < len; ++k)
-                    if (len > 1 && droppable(p0 + k * page, p0 + (k + 1) * page)) take |= 1ull << (first + k);
-                    else page_used[i0 + k].store(frame, std::memory_order_relaxed);
-            }
-            const u64 taken = take;
-            for (; take; take &= take - 1) {
-                const u64 i = word * 64 + std::countr_zero(take), p = i * page;
-                const u32 slot = page_slot[i], c = slot >> 16, cls = chunk_class[c];
-                for (u64 a = p; a < p + page && a >> 12 < kPieces; a += 0x1000) written[a >> 12] = 0;  // staged again in full
-                unbinds[p] = pending_binds.size();
-                pending_binds.push_back({p, page, backstop, backstop ? p % backstop_size : 0, 0});  // the backstop, or none (residency)
-                freed.push_back(i), reclaimed_texture_pages += cls;
-                if (--chunk_live[c] == 0 && c != fill[0] && c != fill[1]) {  // emptied (not a chunk still being filled): back to the driver
-                    dying_chunks.push_back({frame, chunks[c]}), chunks[c] = VK_NULL_HANDLE;
-                    mirror_chunks -= chunk_bytes[c], returned_bytes += chunk_bytes[c];
-                    free_count[cls] -= chunk_free[c].size(), std::vector<u16>().swap(chunk_free[c]);
-                } else {
-                    chunk_free[c].push_back(u16(slot & 0xFFFF)), ++free_count[cls];
-                }
-            }
-            // Per contiguous stretch and per word, after the run's pages are unbound and their bytes forgotten.
-            for (u64 t = taken; t;) {
-                const u32 a = u32(std::countr_zero(t)), n = u32(std::countr_one(t >> a));
-                InvalidateBlocks((word * 64 + a) * page, u64(n) * page);
-                t &= ~(n == 64 ? ~0ull : ((1ull << n) - 1) << a);
-            }
-            bound[word] &= ~taken;
-            if (taken) dropped[word].fetch_or(taken, std::memory_order_release);
+        InvalidateBlocks(p, page);
+        bound[i / 64] &= ~bit;
+        dropped[i / 64].fetch_or(bit, std::memory_order_release);
+    };
+    // Whole chunks, best first. One page droppable refuses keeps its chunk for a later pass.
+    for (;;) {
+        u32 best = ~0u;
+        for (u32 c = 0; c < n; ++c)
+            if (!reclaim_mark[c] && chunks[c] && c != fill[0] && c != fill[1] && chunk_live[c] && !chunk_pinned[c] && idle_count(c) == chunk_live[c] &&
+                chunk_live[c] <= budget && (best == ~0u || std::pair(!sparse[c], chunk_live[c]) < std::pair(!sparse[best], chunk_live[best])))
+                best = c;
+        if (best == ~0u) break;
+        reclaim_mark[best] = 1;
+        bool all = true;
+        for (u32 k = reclaim_first[best]; k < reclaim_first[best + 1]; ++k) all &= !refused(reclaim_order[k]);
+        if (all)
+            for (u32 k = reclaim_first[best]; k < reclaim_first[best + 1]; ++k) drop(reclaim_order[k]);
+    }
+    // Holes: the last frame's demand beyond the free slots and the fill's room, from the fullest chunks of the class.
+    for (u32 cls = 0; cls < 2; ++cls) {
+        const u64 room = fill[cls] == ~0u ? 0 : (fill_cap[cls] - fill_used[cls]) / page, have = free_count[cls] + room;
+        for (u64 need = std::min(demand[cls] > have ? demand[cls] - have : 0, budget); need;) {
+            u32 best = ~0u;
+            for (u32 c = 0; c < n; ++c)
+                if (!reclaim_mark[c] && chunks[c] && chunk_class[c] == cls && c != fill[0] && c != fill[1] && idle_count(c) &&
+                    (best == ~0u || chunk_live[c] > chunk_live[best]))
+                    best = c;
+            if (best == ~0u) break;
+            reclaim_mark[best] = 1;
+            for (u32 k = reclaim_first[best]; need && k < reclaim_first[best + 1]; ++k)
+                if (!refused(reclaim_order[k])) drop(reclaim_order[k]), --need;
         }
     }
-    if (freed.empty()) return;
-    reclaimed_pages += freed.size();
-    if (!written_partial.empty()) {
-        std::sort(freed.begin(), freed.end());
-        std::erase_if(written_partial, [&](const auto& e) { return std::binary_search(freed.begin(), freed.end(), e.first / page); });
+    if (!freed.empty()) {
+        reclaimed_pages += freed.size();
+        if (!written_partial.empty()) {
+            std::sort(freed.begin(), freed.end());
+            std::erase_if(written_partial, [&](const auto& e) { return std::binary_search(freed.begin(), freed.end(), e.first / page); });
+        }
     }
-    if (frame - reclaim_logged >= 600 || !reclaim_logged) {
-        reclaim_logged = frame | 1;
-        u64 texture_bytes = 0, live[2]{}, held = 0, quarter = 0, pins = 0;
-        for (size_t k = 0; k < chunks.size(); ++k)
-            if (chunks[k]) {
-                if (chunk_class[k]) texture_bytes += chunk_bytes[k];
-                live[chunk_class[k]] += chunk_live[k], ++held, quarter += sparse[k];
-            }
-        for (u64 k = 0; k < words; ++k) pins += std::popcount(pinned[k] & bound[k]);
-        Gow3::Log(std::format("Renderer: video memory {} its budget: {} guest mirror pages dropped so far ({} texture sources), {} staged again, {} MB "
-                              "given back to the driver; mirror {} MB, {} MB of it texture sources; {} MB and {} MB in use ({} MB written by the GPU), {} of {} "
-                              "chunks a quarter full or less",
-                              over ? "over" : "near", reclaimed_pages, reclaimed_texture_pages, restaged_pages.load(std::memory_order_relaxed),
-                              returned_bytes >> 20, mirror_chunks.load() >> 20, texture_bytes >> 20, live[0] * page >> 20, live[1] * page >> 20,
-                              pins * page >> 20, quarter, held));
-    }
+    if (frame - reclaim_logged < 600 && reclaim_logged) return;
+    reclaim_logged = frame | 1;
+    u64 texture_bytes = 0, live[2]{}, held = 0, quarter = 0, unpinned = 0, pins = 0;
+    for (u32 c = 0; c < n; ++c)
+        if (chunks[c]) {
+            if (chunk_class[c]) texture_bytes += chunk_bytes[c];
+            live[chunk_class[c]] += chunk_live[c], ++held, quarter += sparse[c], unpinned += !chunk_pinned[c];
+        }
+    for (u64 k = 0; k < words; ++k) pins += std::popcount(pinned[k] & bound[k]);
+    Gow3::Log(std::format("Renderer: video memory {} its budget: {} guest mirror pages dropped so far ({} texture sources), {} staged again, {} MB "
+                          "given back to the driver; mirror {} MB, {} MB of it texture sources; {} MB and {} MB in use ({} MB written by the GPU), {} of {} "
+                          "chunks a quarter full or less, {} without pins",
+                          over ? "over" : "near", reclaimed_pages, reclaimed_texture_pages, restaged_pages.load(std::memory_order_relaxed),
+                          returned_bytes >> 20, mirror_chunks.load() >> 20, texture_bytes >> 20, live[0] * page >> 20, live[1] * page >> 20,
+                          pins * page >> 20, quarter, held, unpinned));
 }
 
 // The fullest chunk of the class with a freed slot gives it (bind_lock held): new pages go where most pages are, so the emptiest

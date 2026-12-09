@@ -419,22 +419,26 @@ struct Renderer::Impl {
     std::vector<Span> lost_spare, flush_missing;
     std::vector<VkBufferCopy> flush_copies, send_copies;
     std::vector<u64> reclaim_freed;
+    std::vector<u32> reclaim_first, reclaim_order, reclaim_mark;  // Reclaim: idle pages grouped by chunk, chunks looked at
     std::function<void(u64, u64)> restage;  // live: GuestMemory::Restage (SetRestage)
     void Unstage(u64 lo, u64 hi);
     // Mirror pages give their memory back (GPUs with little VRAM, set up by SetupMirror). Pages bound once stayed bound: the
     // mirror only grew, past 1 GB after a few areas on a 2 GB card, and over the driver's budget the GPU stopped for good.
-    // When video memory nears its budget, Reclaim (frame start) unbinds the pages no draw read or wrote for a while: their
-    // slots serve the next binds, and a chunk left empty goes back to the driver. GuestMemory forgets those pages
-    // (GuestMemory::Release): the next draw that reads one tracks and stages it again.
+    // When video memory nears its budget, Reclaim (frame start) empties whole chunks whose pages no draw read or wrote for a
+    // while and gives them back to the driver, and unbinds single idle pages only for the slots the last frame's binds lacked.
+    // GuestMemory forgets those pages (GuestMemory::Release): the next draw that reads one tracks and stages it again.
     std::unique_ptr<std::atomic<u32>[]> page_used;  // frame each mirror page was last read (Track) or bound or written (BindPages)
     std::vector<u32> page_slot;                     // mirror page -> its chunk << 16 | page in the chunk (where bound)
     std::vector<u64> pinned;                        // bitmap: pages the GPU writes (their bytes are only in the mirror): kept
     std::vector<u32> chunk_live;                    // bound pages per chunk
+    std::vector<u32> chunk_pinned;                  // of those, pinned: a chunk with one never empties
     std::vector<u64> chunk_bytes;                   // size per chunk
     std::vector<std::vector<u16>> chunk_free;       // per chunk: slots Reclaim freed (pages in the chunk), taken before a new chunk
     u64 free_count[2]{};                            // per class: those slots
+    u64 slot_demand[2]{};                           // per class: pages bound under memory pressure this frame (the next Reclaim's holes)
     bool TakeSlot(u32 cls, u32& chunk, u64& offset);  // a freed slot of class `cls`, in the fullest chunk that has one
-    std::vector<std::pair<u32, VkDeviceMemory>> dying_chunks;  // emptied chunks and the frame they emptied in: freed 4 frames later
+    struct DyingChunk { u32 frame; VkDeviceMemory memory; u64 bytes; };
+    std::vector<DyingChunk> dying_chunks;  // emptied chunks and the frame they emptied in: freed 4 frames later
     std::unordered_map<u64, size_t> unbinds;        // pages unbound this frame -> their pending_binds entry (a bind reuses it)
     // Reclaim drops a page's memory, not its tracking: GuestMemory keeps watching its guest pages (no protection change), and
     // the page is marked in `dropped`. Its bytes are then only in guest memory, so whatever reaches it first stages the whole
@@ -455,7 +459,7 @@ struct Renderer::Impl {
     }
     void RestagePage(u64 i);  // stages mirror page i again from guest memory (its readable 4 KB pages)
     u32 reclaim_logged = 0;
-    u64 reclaim_cursor = 0, reclaimed_pages = 0, reclaimed_texture_pages = 0, returned_bytes = 0;
+    u64 reclaimed_pages = 0, reclaimed_texture_pages = 0, returned_bytes = 0;  // returned_bytes: chunks vkFreeMemory freed
     std::vector<u8> sparse;  // Reclaim: chunks at most a quarter full (their pages go 4 frames after their last use)
     std::atomic<u64> restaged_pages{0};
     void Reclaim();

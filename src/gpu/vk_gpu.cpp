@@ -1462,8 +1462,8 @@ void Renderer::Impl::RelieveMemory() {
         // Chunks emptied two frames before the one waited for: their pages left them in binds that frame's predecessor waited for.
         // Not while a vkQueueBindSparse failed: the unbinds that emptied them wait to go again, and the GPU may still read them.
         for (size_t k = 0; !binds_failed && k < dying_chunks.size();)
-            if (dying_chunks[k].first + 1 < flight.frame)
-                vkFreeMemory(dev, dying_chunks[k].second, nullptr), dying_chunks[k] = dying_chunks.back(), dying_chunks.pop_back(), ++freed;
+            if (const DyingChunk& d = dying_chunks[k]; d.frame + 1 < flight.frame)
+                vkFreeMemory(dev, d.memory, nullptr), returned_bytes += d.bytes, dying_chunks[k] = dying_chunks.back(), dying_chunks.pop_back(), ++freed;
             else
                 ++k;
     }
