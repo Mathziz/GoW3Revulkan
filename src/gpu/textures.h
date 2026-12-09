@@ -5,15 +5,15 @@
 // guest formats to Vulkan ones follow.
 #pragma once
 #include <vulkan/vulkan.h>
-#include <fmt/format.h>
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <string_view>
 #include <tuple>
 #include <utility>
-#include "gpu/shaders/gcn_translator.h"
 
 using s16 = std::int16_t;
 using s32 = std::int32_t;
@@ -606,12 +606,12 @@ constexpr std::pair<u32, u32> GetMacroTileExtents(AmdGpu::TileMode tile_mode, u3
     return (alt ? macro_tile_extents_alt : macro_tile_extents)[samples_log][row + column];
 }
 
-constexpr std::tuple<u32, u32, size_t> ImageSizeLinearAligned(u32 pitch, u32 height, u32 bpp,
+constexpr std::tuple<u32, u32, std::size_t> ImageSizeLinearAligned(u32 pitch, u32 height, u32 bpp,
                                                               u32 num_samples) {
     const auto pitch_align = std::max(8u, 64u / ((bpp + 7) / 8));
     auto pitch_aligned = (pitch + pitch_align - 1) & ~(pitch_align - 1);
     const auto height_aligned = height;
-    size_t log_sz = pitch_aligned * height_aligned * num_samples;
+    std::size_t log_sz = pitch_aligned * height_aligned * num_samples;
     const auto slice_align = std::max(64u, 256u / ((bpp + 7) / 8));
     while (log_sz % slice_align) {
         pitch_aligned += pitch_align;
@@ -620,13 +620,13 @@ constexpr std::tuple<u32, u32, size_t> ImageSizeLinearAligned(u32 pitch, u32 hei
     return {pitch_aligned, height_aligned, (log_sz * bpp + 7) / 8};
 }
 
-constexpr std::tuple<u32, u32, size_t> ImageSizeMicroTiled(u32 pitch, u32 height, u32 thickness,
+constexpr std::tuple<u32, u32, std::size_t> ImageSizeMicroTiled(u32 pitch, u32 height, u32 thickness,
                                                            u32 bpp, u32 num_samples) {
     constexpr auto pitch_align = micro_tile_extent.first;
     constexpr auto height_align = micro_tile_extent.second;
     auto pitch_aligned = (pitch + pitch_align - 1) & ~(pitch_align - 1);
     const auto height_aligned = (height + height_align - 1) & ~(height_align - 1);
-    size_t log_sz = (pitch_aligned * height_aligned * bpp * num_samples + 7) / 8;
+    std::size_t log_sz = (pitch_aligned * height_aligned * bpp * num_samples + 7) / 8;
     while ((log_sz * thickness) % 256) {
         pitch_aligned += pitch_align;
         log_sz = (pitch_aligned * height_aligned * bpp * num_samples + 7) / 8;
@@ -634,7 +634,7 @@ constexpr std::tuple<u32, u32, size_t> ImageSizeMicroTiled(u32 pitch, u32 height
     return {pitch_aligned, height_aligned, log_sz};
 }
 
-constexpr std::tuple<u32, u32, size_t> ImageSizeMacroTiled(u32 pitch, u32 height, u32 thickness,
+constexpr std::tuple<u32, u32, std::size_t> ImageSizeMacroTiled(u32 pitch, u32 height, u32 thickness,
                                                            u32 bpp, u32 num_samples,
                                                            AmdGpu::TileMode tile_mode, u32 mip_n,
                                                            bool alt) {
@@ -663,7 +663,7 @@ namespace AmdGpu {
 
 struct Image;
 
-static constexpr size_t NUM_TILE_MODES = 32;
+static constexpr std::size_t NUM_TILE_MODES = 32;
 
 enum class PipeConfig : u32 {
     P2 = 0,
@@ -809,6 +809,5 @@ VkFormat SurfaceFormat(u32 dfmt, u32 nfmt);             // T# data/number format
 u32 TexelBytes(VkFormat f);                             // bytes per texel of the uncompressed formats render targets use
 AmdGpu::CompMapping DstSel(const u32* t);               // T# DST_SEL_X/Y/Z/W for the image's view format
 VkComponentMapping DstSelect(const u32* t);
-int DimKind(Gcn::Dim d);                                // bindless array of a texture slot
 std::string_view TilingSource();                        // the detiling compute shader (GLSL)
 } // namespace Gpu

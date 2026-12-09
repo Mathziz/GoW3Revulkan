@@ -989,6 +989,7 @@ VkComponentMapping DstSelect(const u32* t) {
     return {Swizzle(sel.r), Swizzle(sel.g), Swizzle(sel.b), Swizzle(sel.a)};
 }
 
+namespace {
 // Bindless array of a texture slot: the translator's dimension kinds (gcn_translator.cpp Kind()).
 int DimKind(Gcn::Dim d) {
     switch (d) {
@@ -1000,6 +1001,7 @@ int DimKind(Gcn::Dim d) {
     default: return 5;
     }
 }
+} // namespace
 
 std::string_view TilingSource() {
     return R"GLSL(
