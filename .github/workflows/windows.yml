@@ -97,6 +97,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+          # Full history and tags: git describe gives gow3.exe its version resource (CMakeLists.txt).
+          fetch-depth: 0
       - name: Install LLVM 22.1.8, sccache and NASM
         shell: pwsh
         run: |

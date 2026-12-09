@@ -71,6 +71,22 @@ function(gow3_version_resource target file_name description)
     set(numbers 0,0,0,0)
     set(text "development build")
     set(flags 0)
+    # Untagged builds (CI dispatches, the fork's tags without the v prefix) take their version from the nearest tag,
+    # with the commits since it as the fourth number, instead of an empty 0.0.0.0. Resolved at configure time.
+    find_package(Git QUIET)
+    if(NOT GOW3_RELEASE_TAG AND GIT_EXECUTABLE)
+        execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --long --abbrev=7 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                        OUTPUT_VARIABLE describe OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE describe_result)
+        if(describe_result EQUAL 0 AND describe MATCHES "^[vV]?([0-9]+)\\.([0-9]+)(\\.([0-9]+))?.*-([0-9]+)-g[0-9a-f]+$")
+            set(patch 0)
+            if(CMAKE_MATCH_4)
+                set(patch ${CMAKE_MATCH_4})
+            endif()
+            set(numbers "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${patch},${CMAKE_MATCH_5}")
+            string(REGEX REPLACE "^[vV]" "" text "${describe}")
+            set(flags VS_FF_PRERELEASE)
+        endif()
+    endif()
     if(GOW3_RELEASE_TAG MATCHES "^v([0-9]+)\\.([0-9]+)(\\.([0-9]+))?")
         set(patch 0)
         if(CMAKE_MATCH_4)
@@ -101,11 +117,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "GOW3ReVulkan"
+            VALUE "Comments", "Open source, GPL-2.0-or-later: https://github.com/Mathziz/GOW3ReVulkan"
+            VALUE "CompanyName", "GOW3ReVulkan contributors"
             VALUE "FileDescription", "@description@"
             VALUE "FileVersion", "@text@"
             VALUE "InternalName", "@file_name@"
-            VALUE "LegalCopyright", "GPL-2.0-or-later, https://github.com/Mathziz/GOW3ReVulkan, based on GOW3rehooked by cuesta4"
+            VALUE "LegalCopyright", "Copyright (C) GOW3ReVulkan contributors, based on GOW3rehooked by cuesta4. GPL-2.0-or-later."
             VALUE "OriginalFilename", "@file_name@"
             VALUE "ProductName", "GOW3ReVulkan"
             VALUE "ProductVersion", "@text@"
@@ -123,7 +140,7 @@ endfunction()
 # One executable on Windows: antivirus machine learning flagged the small launchers of v0.1.5 to v0.2.1, never the
 # executable that holds the whole game. gow3_debug.cmd starts it with --debug.
 add_executable(gow3 WIN32 ${gow3_sources})
-gow3_version_resource(gow3 gow3.exe "GOW3ReVulkan")
+gow3_version_resource(gow3 gow3.exe "GOW3ReVulkan native PC port runtime (Vulkan)")
 if(NOT WIN32)
     # The debug launcher starts the same game with GOW3_DEBUG=1.
     add_executable(gow3_debug ${SRC}/main/gow3_debug.cpp)
