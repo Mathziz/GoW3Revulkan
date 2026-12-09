@@ -464,9 +464,10 @@ VkDeviceMemory Renderer::Impl::AllocateChunk(u64& size) {
 }
 
 // Gives memory to every mirror page in [lo, hi) that has none. False when some page could get none: without residency it
-// keeps the backstop block, which every such page shares, so nothing may be written there (the callers skip those writes);
-// `missing` gets those pages, page-aligned and merged.
-bool Renderer::Impl::BindPages(u64 lo, u64 hi, std::vector<Span>* missing) {
+// keeps the backstop block, which every such page shares, so nothing may be written there (the callers skip those writes).
+// A WritePin `access` pins the pages (see BindAccess). `missing`, when given, gets the refused pages, page-aligned and merged,
+// and the scan goes on past a refusal; without it the first refusal ends the scan (the caller skips the whole range).
+bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Span>* missing) {
     // Dropped pages bound here: their bytes are staged again (after the lock). Recording threads bind too: one per thread.
     static thread_local std::vector<u64> restage;
     restage.clear();
@@ -477,7 +478,8 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, std::vector<Span>* missing) {
             const u64 i = p / page;
             if (page_used) {
                 page_used[i].store(frame, std::memory_order_relaxed);
-                if (!missing) pinned[i / 64] |= 1ull << i % 64;  // a GPU write (reads, Flush and BindForDraw, pass `missing`): kept from Reclaim
+                if (access != BindAccess::ReadOnly && !(pinned[i / 64] >> i % 64 & 1))  // kept from Reclaim for good
+                    pinned[i / 64] |= 1ull << i % 64, ++pinned_by[u8(access)];
             }
             u64& word = bound[i / 64];
             const u64 bit = 1ull << (i % 64);
@@ -543,15 +545,13 @@ void Renderer::Impl::RestagePage(u64 i) {
 // every other one (without sparseResidencyAliased the spec gives its contents no consistency) while its draws still ran.
 // False when some page got none: Track has Draw skip the draw. Unreadable pages that were not dropped are left to Flush.
 bool Renderer::Impl::BindForDraw(u64 p0, u64 p1) {
-    static thread_local std::vector<Span> missing;  // BindPages' refused pages: passed so that nothing is pinned
     bool all = true;
     for (u64 p = p0; p < p1; ++p) {
         const u64 bit = 1ull << (p & 63);
         if (std::atomic_ref(bound[p >> 6]).load(std::memory_order_relaxed) & bit) continue;
         const bool was_dropped = dropped[p >> 6].load(std::memory_order_relaxed) & bit;  // BindPages stages those again
         if (!was_dropped && readable && !readable(p * page, page)) continue;
-        missing.clear();
-        if (!BindPages(p * page, (p + 1) * page, &missing)) all = false;
+        if (!BindPages(p * page, (p + 1) * page, BindAccess::ReadOnly)) all = false;
         else if (!was_dropped) RestagePage(p);  // its slot holds another page's bytes
     }
     return all;
@@ -568,6 +568,21 @@ void Renderer::Impl::Reclaim() {
     std::scoped_lock bind(bind_lock);
     // Binds the last frame could not submit go again with this one (Submit): until they do, no slot is freed or chunk returned.
     if (binds_failed) return;
+    // Debug runs: the pages each GPU write caller pinned, whenever their sum grew by 16 MB (pins never go away, so what an
+    // area pins stays in the mirror for the rest of the session).
+    constexpr u64 kPinLogStep = 16ull << 20;
+    if (::Gow3::DebugEnabled()) {
+        u64 pins = 0;
+        for (const u64 n : pinned_by) pins += n;
+        if ((pins - pinned_logged) * page >= kPinLogStep) {
+            pinned_logged = pins;
+            const auto mb = [&](BindAccess a) { return pinned_by[u8(a)] * page >> 20; };
+            Gow3::Log(std::format("Renderer: guest mirror pages pinned for GPU writes so far: {} MB ({} MB linear target write-backs, {} MB "
+                                  "storage images, {} MB linear copies, {} MB dispatch stores)",
+                                  pins * page >> 20, mb(BindAccess::WritePinTarget), mb(BindAccess::WritePinStorage), mb(BindAccess::WritePinCopy),
+                                  mb(BindAccess::WritePinDispatch)));
+        }
+    }
     for (size_t k = 0; k < dying_chunks.size();)  // every frame that could reach an emptied chunk has retired
         if (frame - dying_chunks[k].first >= 4) vkFreeMemory(dev, dying_chunks[k].second, nullptr), dying_chunks[k] = dying_chunks.back(), dying_chunks.pop_back();
         else ++k;
@@ -825,7 +840,7 @@ void Renderer::Impl::Flush(VkCommandBuffer c) {
             const Pending p = pending[i];  // a copy: binding a dropped page stages it again, which grows `pending`
             if (boom_on) boom_up[slot].push_back(p);
             missing.clear();
-            if (BindPages(p.addr, p.addr + p.size, &missing)) {
+            if (BindPages(p.addr, p.addr + p.size, BindAccess::ReadOnly, &missing)) {
                 copies.push_back({p.src, p.addr, p.size});
                 stats.uploaded += p.size;
                 continue;

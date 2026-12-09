@@ -503,7 +503,13 @@ struct Renderer::Impl {
     void Send();
     // A staging chunk with a VRAM twin (one that could not get VRAM goes without: copied from the host).
     bool HasTwin(u32 chunk) const { return use_stage_dev && chunk < stage_dev.size() && stage_dev[chunk].buf; }
-    bool BindPages(u64 lo, u64 hi, std::vector<Span>* missing = nullptr);  // false: some page got no memory (skip writes there)
+    // What a BindPages caller does with the pages. ReadOnly: the mirror holds nothing guest memory lacks (draw and copy reads,
+    // Flush's uploads, copies guest memory gets as well), so Reclaim may take the memory back once idle and stage the bytes
+    // again. WritePin*: GPU writes, whose bytes only the mirror holds: the pages stay pinned for good, counted per caller.
+    enum class BindAccess : u8 { ReadOnly, WritePinTarget, WritePinStorage, WritePinCopy, WritePinDispatch, Count };
+    bool BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Span>* missing = nullptr);  // false: some page got no memory (skip writes there)
+    u64 pinned_by[u8(BindAccess::Count)]{};  // pages each WritePin caller pinned (bind_lock); Reclaim logs them in debug runs
+    u64 pinned_logged = 0;                    // their sum at that log
     bool BindForDraw(u64 p0, u64 p1);  // Track: memory for the mirror pages [p0, p1) a draw reads; false: some stay on the backstop
     void Flush(VkCommandBuffer c);
     bool SetupMirror(std::string& error);

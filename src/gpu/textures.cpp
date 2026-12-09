@@ -2248,7 +2248,7 @@ void Renderer::Impl::WriteBackTarget(const Target& t, u32 pitch, VkRect2D area) 
     if (t.samples > 1 || x1 <= x0 || y1 <= y0) return;
     const u64 tb = TexelBytes(t.fmt), lo = t.base + ((u64)y0 * pitch + x0) * tb, hi = t.base + ((u64)(y1 - 1) * pitch + x1) * tb;
     if (hi > mirror_size) return;
-    if (!BindPages(lo, hi)) return Note("linear target not written back: no video memory for its pages");  // stays in its image
+    if (!BindPages(lo, hi, BindAccess::WritePinTarget)) return Note("linear target not written back: no video memory for its pages");  // stays in its image
     EndRendering();
     const VkBufferImageCopy bc{0, pitch, y1 - y0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {(int)x0, (int)y0, 0}, {x1 - x0, y1 - y0, 1}};
     ImageToMirror(cmd, t.t.img, bc, lo, (x1 - x0) * tb, pitch * tb, 1);
@@ -2903,7 +2903,8 @@ bool Renderer::Impl::Store(VkCommandBuffer c, GuestTex& g, u32 m) {
     const Layout& l = g.mips[m];
     const bool linear = g.tile == 8 || g.tile == 31;
     // No memory for its pages (the VRAM full): the copy would land in the backstop block every page without memory reads.
-    if (!BindPages(g.base + l.offset, g.base + l.offset + l.size)) return Note("storage image not written back: no video memory for its pages"), false;
+    if (!BindPages(g.base + l.offset, g.base + l.offset + l.size, BindAccess::WritePinStorage))
+        return Note("storage image not written back: no video memory for its pages"), false;
     const VkExtent3D ext{std::max(g.w >> m, 1u), std::max(g.h >> m, 1u), std::max(g.d >> m, 1u)};
     VkBufferImageCopy bc{0, l.pitch, l.height, {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, g.layers}, {}, ext};
     if (linear) return ImageToMirror(c, g.t.img, bc, g.base + l.offset, (u64)ext.width * g.bits / 8, (u64)l.pitch * g.bits / 8, ext.depth * g.layers), true;
@@ -3119,10 +3120,9 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
     const u64 dst_hi = dst.base + ((u64)(dst_y + copy_h - 1) * dst.pitch + dst_x + copy_w) * bpp;
     if (src_hi <= src_lo || src_hi > mirror_size || dst_hi <= dst_lo || dst_hi > mirror_size) return false;
     if (src_lo < dst_hi && dst_lo < src_hi) return false;
-    // The copy only reads its source: bound the way reads are (`missing` given), so those pages are not pinned as GPU writes
-    // and Reclaim can still give their memory back once idle. Only the destination is pinned.
-    static thread_local std::vector<Span> src_missing;
-    src_missing.clear();
+    // The copy only reads its source: ReadOnly, so Reclaim can still give those pages back once idle. The destination is a GPU
+    // write, pinned, unless guest memory gets the copy too (the can_sync_guest cases): then the mirror holds nothing guest
+    // memory lacks there either, and a page Reclaim dropped is staged again from it.
 #ifndef GOW3_OFFLINE
     if (Gow3::GpuThread::VideoFrameVersion(src.base) || Gow3::GpuThread::VideoFrameVersion(dst.base)) return false;
 #endif
@@ -3194,7 +3194,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
                 sp = AllocateStage(copy_bytes);
                 if (sp.chunk != ~0u && HasTwin(sp.chunk)) stage_sends.push_back(sp);
             }
-            if (sp.chunk != ~0u && BindPages(dst_lo, dst_hi)) {
+            if (sp.chunk != ~0u && BindPages(dst_lo, dst_hi, BindAccess::ReadOnly)) {
                 std::memcpy(stage[sp.chunk].ptr + sp.src, reinterpret_cast<const void*>(src_lo), copy_bytes);
                 EndRendering();
                 Barrier(cmd);
@@ -3212,7 +3212,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 
         // Sub-case C: hot/mixed src -> mirror->mirror copy + BackingPages sync on dst, skip RecordReadback.
         Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
-        if (!BindPages(src_lo, src_hi, &src_missing) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
+        if (!BindPages(src_lo, src_hi, BindAccess::ReadOnly) || !BindPages(dst_lo, dst_hi, BindAccess::ReadOnly)) return false;  // no VRAM for them: the program's own way
         EndRendering();
         Barrier(cmd);
         const VkBufferCopy region{src_lo, dst_lo, copy_bytes};
@@ -3228,7 +3228,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 #endif
 
     Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
-    if (!BindPages(src_lo, src_hi, &src_missing) || !BindPages(dst_lo, dst_hi)) return false;  // no VRAM for them: the program's own way
+    if (!BindPages(src_lo, src_hi, BindAccess::ReadOnly) || !BindPages(dst_lo, dst_hi, BindAccess::WritePinCopy)) return false;  // no VRAM for them: the program's own way
     EndRendering();
     Barrier(cmd);
     static thread_local std::vector<VkBufferCopy> regions;

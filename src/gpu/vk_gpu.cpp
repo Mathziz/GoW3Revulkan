@@ -1329,7 +1329,8 @@ void Renderer::Impl::Dispatch(const u32* b, const CpuRead& cpu) {
             if (!v) continue;
             const u64 lo = (u64)(v[1] & 0xFFFF) << 32 | v[0], stride = v[1] >> 16 & 0x3FFF, hi = lo + std::min<u64>(stride ? stride * v[2] : v[2], 1ull << 30);
             if (hi <= lo || hi > mirror_size) continue;
-            if (!BindPages(lo, hi)) return stores.clear(), Count(stats.skipped), Note("dispatch skipped: no video memory for the buffer it stores to");
+            if (!BindPages(lo, hi, BindAccess::WritePinDispatch))
+                return stores.clear(), Count(stats.skipped), Note("dispatch skipped: no video memory for the buffer it stores to");
             ranges.push_back({lo, hi});
         }
         Barrier(cmd);
