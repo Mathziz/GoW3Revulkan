@@ -1057,8 +1057,6 @@ u64 Renderer::Impl::RecordReadback(const VkCommandBufferBeginInfo& bi) {
         }
         if (!rb.buf || (rbq && !rb_dev.buf)) {
             Note("readback buffer allocation failed");
-            // These writes never reach guest memory: the mirror keeps them (a linear copy bound its destination ReadOnly for this).
-            for (const VkBufferCopy& c : back) BindPages(c.srcOffset, c.srcOffset + c.size, BindAccess::WritePinCopy);
             back.clear();
             return 0;
         }

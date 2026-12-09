@@ -3132,8 +3132,8 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
     if (src_hi <= src_lo || src_hi > mirror_size || dst_hi <= dst_lo || dst_hi > mirror_size) return false;
     if (src_lo < dst_hi && dst_lo < src_hi) return false;
     // The copy only reads its source: ReadOnly, so Reclaim can still give those pages back once idle. The destination is a GPU
-    // write, pinned, unless guest memory gets the copy too (the can_sync_guest cases, or the readback below): then the mirror
-    // holds nothing guest memory lacks there either, and a page Reclaim dropped is staged again from it.
+    // write, pinned, unless guest memory gets the copy too (the can_sync_guest cases): then the mirror holds nothing guest
+    // memory lacks there either, and a page Reclaim dropped is staged again from it.
 #ifndef GOW3_OFFLINE
     if (Gow3::GpuThread::VideoFrameVersion(src.base) || Gow3::GpuThread::VideoFrameVersion(dst.base)) return false;
 #endif
@@ -3239,17 +3239,7 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
 #endif
 
     Track(src_lo, src_hi), NoteRead(src_lo, src_hi);
-#ifndef GOW3_OFFLINE
-    // RecordReadback hands this write to guest memory through the backing alias (GuestMemory::Store) when the frame retires,
-    // a frame later; Reclaim drops a page only 4 frames after its last use.
-    const BindAccess dst_access = readback && Gow3::GuestMemory::HasBacking(dst_lo, dst_hi) &&
-                                          !Gow3::GpuThread::IsVideoOutput(dst_lo, dst_hi - dst_lo)
-                                      ? BindAccess::ReadOnly
-                                      : BindAccess::WritePinCopy;
-#else
-    const BindAccess dst_access = BindAccess::WritePinCopy;
-#endif
-    if (!BindPages(src_lo, src_hi, BindAccess::ReadOnly) || !BindPages(dst_lo, dst_hi, dst_access)) return false;  // no VRAM for them: the program's own way
+    if (!BindPages(src_lo, src_hi, BindAccess::ReadOnly) || !BindPages(dst_lo, dst_hi, BindAccess::WritePinCopy)) return false;  // no VRAM for them: the program's own way
     EndRendering();
     Barrier(cmd);
     static thread_local std::vector<VkBufferCopy> regions;
