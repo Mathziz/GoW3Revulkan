@@ -370,7 +370,15 @@ void TryLog(std::string_view message) {
 
 void FlushLog(const std::filesystem::path& path) {
     std::scoped_lock lock(log_mutex);
-    if (debug_file != invalid_file) return; // written through already
+    if (debug_file != invalid_file) {
+        // Written through already, but only into the OS cache, which a hang of the whole system loses.
+#ifdef _WIN32
+        if (!FlushFileBuffers(debug_file)) Append(HostError("Flush log"));
+#else
+        if (fsync(debug_file) != 0) Append(HostError("Flush log"));
+#endif
+        return;
+    }
     std::ofstream file(path, std::ios::app | std::ios::binary);
     if (!file) throw std::runtime_error("Cannot write " + path.string());
     if (dropped_messages) file << "Log ring discarded " << dropped_messages << " older messages\n";

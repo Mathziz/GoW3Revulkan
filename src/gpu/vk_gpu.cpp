@@ -1482,11 +1482,25 @@ void Renderer::Impl::Retire() {
     const auto temp_t0 = DiagNow();
     frame_phase.store("waiting for the GPU to finish the frame before", std::memory_order_relaxed);
     // In seconds: a frame the GPU has not finished after two (video memory over its budget, the driver paging) gets the memory
-    // nothing in flight uses given back, which may be what it waits for.
+    // nothing in flight uses given back, which may be what it waits for. Such a stall can end in a hang of the whole system
+    // with no lost device or TDR to report it (GTX 750 Ti), so the log goes to the disk then and at each report after it.
+    constexpr u32 kRelieveSeconds = 2, kFirstReportSeconds = 10, kLastReportSeconds = 30;
     temp_call = "fence";
     VkResult waited;
-    for (u32 seconds = 0; (waited = vkWaitForFences(dev, 1, &flight.fence, VK_TRUE, 1'000'000'000ull)) == VK_TIMEOUT;)
-        if (++seconds == 2) RelieveMemory();
+    for (u32 seconds = 1; (waited = vkWaitForFences(dev, 1, &flight.fence, VK_TRUE, 1'000'000'000ull)) == VK_TIMEOUT; ++seconds) {
+        const bool report = seconds == kFirstReportSeconds || seconds == kLastReportSeconds;
+        if (seconds == kRelieveSeconds) RelieveMemory();
+        if (report) Gow3::Log(std::format("Renderer: the GPU has still not finished frame {} after {} s (video memory {})", flight.frame, seconds, BudgetText()));
+#ifndef GOW3_OFFLINE
+        if (seconds == kRelieveSeconds || report) {
+            try {
+                Gow3::FlushLog(Gow3::PortDirectory() / Gow3::PortDir::Logs / "gow3.log");
+            } catch (const std::exception& e) {
+                Gow3::Log(std::format("Renderer: the log could not be saved during the wait ({})", e.what()));
+            }
+        }
+#endif
+    }
     TempLost("fence", waited), temp_call = nullptr;
     if (waited != VK_SUCCESS) {
         QueueError("fence wait", waited);

@@ -575,6 +575,12 @@ void DeviceLost(const char* where) {
     if (auto* r = live.load(std::memory_order_acquire)) r->ReportDeviceLost(where);  // the presenter's -4 never reaches TempLost
     Log(std::format("GPU thread: device lost ({}) during submit {}; the session ends once the log and the session archive are written",
                     where, busy_frame.load(std::memory_order_relaxed)));
+    // The window's exit path writes the log last, after shutdown steps that may block on the lost device.
+    try {
+        FlushLog(PortDirectory() / PortDir::Logs / "gow3.log");
+    } catch (const std::exception& e) {
+        Log(std::format("GPU thread: the log could not be saved ({})", e.what()));
+    }
     if (!Window::RequestQuit()) Log("GPU thread: the quit request could not be queued; closing the window ends the session");
 }
 
