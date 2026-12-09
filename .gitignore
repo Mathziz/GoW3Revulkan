@@ -13,6 +13,7 @@
 !/debug.ps1
 /audio.md
 /src/patches/reference/
+/src/gpu/shaders/legacy/
 __pycache__/
 /tools/local/
 /tools/**/*.exe

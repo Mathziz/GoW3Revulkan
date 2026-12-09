@@ -50,6 +50,8 @@ add_subdirectory(src/externals)
 file(GLOB_RECURSE gow3_sources CONFIGURE_DEPENDS ${SRC}/main/*.cpp ${SRC}/orbis/*.cpp ${SRC}/gpu/*.cpp ${SRC}/present/*.cpp
      ${SRC}/ui/*.cpp ${SRC}/input/*.cpp ${SRC}/patches/*.cpp ${SRC}/debug/*.cpp)
 list(FILTER gow3_sources EXCLUDE REGEX "/src/main/gow3_debug\\.cpp$")
+# Local, untracked trees (.gitignore): a stray .cpp there would build into the game.
+list(FILTER gow3_sources EXCLUDE REGEX "/src/(gpu/shaders/legacy|patches/reference)/")
 if(NOT WIN32 OR GOW3_RELEASE_TAG OR CMAKE_BUILD_TYPE STREQUAL "Release")
     list(FILTER gow3_sources EXCLUDE REGEX "/src/main/exe_icon\\.cpp$")
 else()
