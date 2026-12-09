@@ -165,6 +165,21 @@ VkStencilOp StencilOp(u32 f) {
                                      VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_DECREMENT_AND_WRAP};
     return f < std::size(t) ? t[f] : VK_STENCIL_OP_KEEP;
 }
+
+// The draw's scissor: the screen scissor intersected with the window, generic and viewport 0 scissors and with the
+// attachments (rw x rh).
+VkRect2D DrawScissor(const u32* ctx, u32 rw, u32 rh) {
+    auto tl = [](u32 r) { return std::pair<int, int>((int)(r & 0x7FFF), (int)(r >> 16 & 0x7FFF)); };
+    auto [x0, y0] = tl(ctx[0x00C]);
+    auto [x1, y1] = tl(ctx[0x00D]);
+    for (u32 r : {0x081u, 0x090u, 0x094u}) {  // window, generic, viewport 0 scissors
+        auto [a, bb] = tl(ctx[r]);
+        auto [c, d] = tl(ctx[r + 1]);
+        x0 = std::max(x0, a), y0 = std::max(y0, bb), x1 = std::min(x1, c), y1 = std::min(y1, d);
+    }
+    x1 = std::min<int>(x1, rw), y1 = std::min<int>(y1, rh);
+    return {{x0, y0}, {(u32)std::max(0, x1 - x0), (u32)std::max(0, y1 - y0)}};
+}
 } // namespace
 
 // ---- Thread-local per-recorder state, setup & public Renderer lifecycle ----
@@ -684,16 +699,7 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
                 yo = vte & 8 ? F(ctx[0x112]) : 0.0f, zs = vte & 16 ? F(ctx[0x113]) : 1.0f, zo = vte & 32 ? F(ctx[0x114]) : 0.0f;
     const VkViewport vp{xo - xs, yo - ys, 2 * xs, 2 * ys, std::clamp(gl_clip ? zo - zs : zo, 0.0f, 1.0f), std::clamp(zo + zs, 0.0f, 1.0f)};
     if (vp.width <= 0 || vp.height == 0) return Count(stats.skipped), Note("degenerate viewport skipped");
-    auto tl = [&](u32 r) { return std::pair<int, int>((int)(r & 0x7FFF), (int)(r >> 16 & 0x7FFF)); };
-    auto [x0, y0] = tl(ctx[0x00C]);
-    auto [x1, y1] = tl(ctx[0x00D]);
-    for (u32 r : {0x081u, 0x090u, 0x094u}) {  // window, generic, viewport 0 scissors
-        auto [a, bb] = tl(ctx[r]);
-        auto [c, d] = tl(ctx[r + 1]);
-        x0 = std::max(x0, a), y0 = std::max(y0, bb), x1 = std::min(x1, c), y1 = std::min(y1, d);
-    }
-    x1 = std::min<int>(x1, rw), y1 = std::min<int>(y1, rh);
-    const VkRect2D sc{{x0, y0}, {(u32)std::max(0, x1 - x0), (u32)std::max(0, y1 - y0)}};
+    const VkRect2D sc = DrawScissor(ctx, rw, rh);
     full_depth_clear = clear_z && sc.offset.x == 0 && sc.offset.y == 0 && sc.extent.width >= clear_z->w && sc.extent.height >= clear_z->h;
 
     if (db_clear) {

@@ -637,14 +637,8 @@ VkPipeline CreateCompute(std::span<const u32> code, VkPipelineLayout layout, con
     return result;
 }
 
-// The pass: a full-screen triangle (no vertex buffers) and one texture read, compiled once at startup.
-void CreatePass(const Config& config) {
-    static constexpr const char* vertex = R"(#version 450
-layout(location = 0) out vec2 uv;
-void main() {
-    uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-})";
+// The pass's fragment shader: `filtered` resamples with Lanczos for FSR 1 and is a plain texture read otherwise.
+std::string PassFragmentShader(ScalingFilter filter) {
     static constexpr const char* lanczos = R"(
 float weight(float x) {
     x = abs(x);
@@ -672,13 +666,24 @@ vec4 filtered(vec2 uv) {
     }
     return sum / total;
 })";
-    const std::string fragment = std::string(R"(#version 450
+    return std::string(R"(#version 450
 layout(set = 0, binding = 0) uniform sampler2D game;
 layout(push_constant) uniform Output { float gamma; };
 layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 color;)") + (config.scaling_filter == ScalingFilter::Fsr1 ? lanczos : "\nvec4 filtered(vec2 uv) { return texture(game, uv); }") + R"(
+layout(location = 0) out vec4 color;)") + (filter == ScalingFilter::Fsr1 ? lanczos : "\nvec4 filtered(vec2 uv) { return texture(game, uv); }") + R"(
 void main() { color = vec4(pow(max(filtered(uv).rgb, 0.0), vec3(gamma)), 1.0); }
 )";
+}
+
+// The pass: a full-screen triangle (no vertex buffers) and one texture read, compiled once at startup.
+void CreatePass(const Config& config) {
+    static constexpr const char* vertex = R"(#version 450
+layout(location = 0) out vec2 uv;
+void main() {
+    uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+})";
+    const std::string fragment = PassFragmentShader(config.scaling_filter);
     Gcn::Compiler compiler;
     std::string error;
     VkShaderModule modules[2]{};

@@ -3051,6 +3051,46 @@ void Renderer::Impl::FlushLinearSyncs() {
     lin_syncs.clear();
 }
 
+namespace {
+// A linear 2D T# a copy dispatch reads or writes: one mip and slice, 8 to 128 bits a texel, components in order. base 0: the
+// descriptor is not one.
+struct LinearT {
+    u64 base = 0;
+    u32 w = 0, h = 0, pitch = 0, tile = 0, bits = 0, comps = 0;
+    AmdGpu::DataFormat raw_dfmt{};
+    AmdGpu::NumberFormat raw_nfmt{};
+};
+
+LinearT ParseLinearT(const u32* t) {
+    LinearT out;
+    if (!(t[3] >> 31)) return {};
+    out.base = ((u64)t[0] | (u64)(t[1] & 0x3F) << 32) << 8;
+    if (!out.base) return {};
+    const u32 type = t[3] >> 28, base_level = t[3] >> 12 & 0xF, last_level = t[3] >> 16 & 0xF;
+    const u32 depth = (t[4] & 0x1FFF) + 1, base_array = t[5] & 0x1FFF;
+    const bool pow2 = t[3] >> 25 & 1;
+    out.tile = t[3] >> 20 & 0x1F;
+    if (type != 9 || base_level || last_level || depth != 1 || base_array || pow2) return {};
+    if (out.tile != 8 && out.tile != 31) return {};
+    out.raw_dfmt = AmdGpu::DataFormat(t[1] >> 20 & 0x3F);
+    out.raw_nfmt = AmdGpu::NumberFormat(t[1] >> 26 & 0xF);
+    const auto dfmt = AmdGpu::RemapDataFormat(out.raw_dfmt);
+    const auto nfmt = AmdGpu::RemapNumberFormat(out.raw_nfmt, out.raw_dfmt);
+    if (out.raw_nfmt == AmdGpu::NumberFormat::Srgb || AmdGpu::IsBlockCoded(dfmt)) return {};
+    if (SurfaceFormat(u32(dfmt), u32(nfmt)) == VK_FORMAT_UNDEFINED) return {};
+    out.bits = AmdGpu::NumBitsPerBlock(dfmt);
+    out.comps = AmdGpu::NumComponents(dfmt);
+    if (out.bits < 8 || out.bits > 128 || (out.bits & 7) || !out.comps || out.comps > 4) return {};
+    const auto sel = DstSel(t);
+    for (u32 k = 0; k < out.comps; ++k)
+        if (sel.array[k] != AmdGpu::CompSwizzle(u8(AmdGpu::CompSwizzle::Red) + k)) return {};
+    out.w = (t[2] & 0x3FFF) + 1;
+    out.h = (t[2] >> 14 & 0x3FFF) + 1;
+    out.pitch = (t[4] >> 13 & 0x3FFF) + 1;
+    return out.w <= out.pitch ? out : LinearT{};
+}
+} // namespace
+
 bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
     Prepared& p = prep;
     if (sh[0x207] != 8 || sh[0x208] != 8 || sh[0x209] != 1) return false;
@@ -3070,41 +3110,10 @@ bool Renderer::Impl::TryLinearCopyDispatch(const u32* b, const CpuRead& cpu) {
     const u32 dst_x = cb[0], dst_y = cb[1], src_x = cb[2], src_y = cb[3], copy_w = cb[4], copy_h = cb[5];
     if (!copy_w || !copy_h || b[2] != 1 || (u64)b[0] * 8 < copy_w || (u64)b[1] * 8 < copy_h) return false;
 
-    struct LinearT {
-        u64 base = 0;
-        u32 w = 0, h = 0, pitch = 0, tile = 0, bits = 0, comps = 0;
-        AmdGpu::DataFormat raw_dfmt{};
-        AmdGpu::NumberFormat raw_nfmt{};
-    };
-    auto parse = [&](const u32* t, LinearT& out) -> bool {
-        if (!(t[3] >> 31)) return false;
-        out.base = ((u64)t[0] | (u64)(t[1] & 0x3F) << 32) << 8;
-        if (!out.base) return false;
-        const u32 type = t[3] >> 28, base_level = t[3] >> 12 & 0xF, last_level = t[3] >> 16 & 0xF;
-        const u32 depth = (t[4] & 0x1FFF) + 1, base_array = t[5] & 0x1FFF;
-        const bool pow2 = t[3] >> 25 & 1;
-        out.tile = t[3] >> 20 & 0x1F;
-        if (type != 9 || base_level || last_level || depth != 1 || base_array || pow2) return false;
-        if (out.tile != 8 && out.tile != 31) return false;
-        out.raw_dfmt = AmdGpu::DataFormat(t[1] >> 20 & 0x3F);
-        out.raw_nfmt = AmdGpu::NumberFormat(t[1] >> 26 & 0xF);
-        const auto dfmt = AmdGpu::RemapDataFormat(out.raw_dfmt);
-        const auto nfmt = AmdGpu::RemapNumberFormat(out.raw_nfmt, out.raw_dfmt);
-        if (out.raw_nfmt == AmdGpu::NumberFormat::Srgb || AmdGpu::IsBlockCoded(dfmt)) return false;
-        if (SurfaceFormat(u32(dfmt), u32(nfmt)) == VK_FORMAT_UNDEFINED) return false;
-        out.bits = AmdGpu::NumBitsPerBlock(dfmt);
-        out.comps = AmdGpu::NumComponents(dfmt);
-        if (out.bits < 8 || out.bits > 128 || (out.bits & 7) || !out.comps || out.comps > 4) return false;
-        const auto sel = DstSel(t);
-        for (u32 k = 0; k < out.comps; ++k)
-            if (sel.array[k] != AmdGpu::CompSwizzle(u8(AmdGpu::CompSwizzle::Red) + k)) return false;
-        out.w = (t[2] & 0x3FFF) + 1;
-        out.h = (t[2] >> 14 & 0x3FFF) + 1;
-        out.pitch = (t[4] >> 13 & 0x3FFF) + 1;
-        return out.w <= out.pitch;
-    };
-    LinearT src, dst;
-    if (!parse(p.desc[0], src) || !parse(p.desc[1], dst)) return false;
+    const LinearT src = ParseLinearT(p.desc[0]);
+    if (!src.base) return false;
+    const LinearT dst = ParseLinearT(p.desc[1]);
+    if (!dst.base) return false;
     if (src.raw_dfmt != dst.raw_dfmt || src.raw_nfmt != dst.raw_nfmt) return false;
     if ((u64)src_x + copy_w > src.w || (u64)src_y + copy_h > src.h || (u64)dst_x + copy_w > dst.w || (u64)dst_y + copy_h > dst.h)
         return false;
