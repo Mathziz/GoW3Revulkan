@@ -457,7 +457,6 @@ struct Renderer::Impl {
     u32 reclaim_logged = 0;
     u64 reclaim_cursor = 0, reclaimed_pages = 0, reclaimed_texture_pages = 0, returned_bytes = 0;
     std::vector<u8> sparse;  // Reclaim: chunks at most a quarter full (their pages go 4 frames after their last use)
-    u64 unpin_cursor = 0;    // Reclaim: the pinned words looked at next (64 a frame)
     std::atomic<u64> restaged_pages{0};
     void Reclaim();
     std::atomic<u64> mirror_chunks{0}, device_buffers{0}, host_buffers{0};  // debug: Vulkan memory held (bytes)

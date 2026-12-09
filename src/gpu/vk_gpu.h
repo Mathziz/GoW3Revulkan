@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace Gpu {
-using Gow3::DebugAuto, Gow3::DebugDeep, Gow3::DebugEnabled, Gow3::DebugFlag, Gow3::DebugLevel, Gow3::DebugOption, Gow3::DiagNow;
+using Gow3::DebugAuto, Gow3::DebugDeep, Gow3::DebugEnabled, Gow3::DebugLevel, Gow3::DebugOption, Gow3::DiagNow;
 // Debug: images made (MakeImage) and guest texture checks (Check) by every recording thread, time and count; outside a debug
 // run the timer reads no clock and counts nothing.
 inline std::atomic<std::uint64_t> temp_make_ns{0}, temp_makes{0}, temp_check_ns{0}, temp_checks{0};

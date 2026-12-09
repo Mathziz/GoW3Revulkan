@@ -35,7 +35,6 @@ inline const char* DebugOption(const char* name) { return DebugMode() ? std::get
 #pragma clang diagnostic pop
 inline bool DebugEnabled() { return DebugMode() != '\0'; }
 inline int DebugLevel() { return DebugMode() ? DebugMode() - '0' : 0; }
-inline bool DebugFlag(const char* name) { const char* v = DebugOption(name); return v && !(v[0] == '0' && !v[1]); }
 // On in every debug run unless NAME=0.
 inline bool DebugAuto(const char* name) { const char* v = DebugOption(name); return DebugMode() && !(v && v[0] == '0' && !v[1]); }
 // On automatically in GOW3_DEBUG=2 (unless NAME=0); opt-in in GOW3_DEBUG=1.
