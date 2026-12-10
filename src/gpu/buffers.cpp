@@ -670,8 +670,16 @@ void Renderer::Impl::Reclaim() {
                 best = c;
         if (best == ~0u) break;
         reclaim_mark[best] = 1;
+        // The chunk's idle pages come in ascending order: droppable answers for a whole run of consecutive pages at once, and a
+        // refused run is asked again page by page so only the pages that refuse wait.
         bool all = true;
-        for (u32 k = reclaim_first[best]; k < reclaim_first[best + 1]; ++k) all &= !refused(reclaim_order[k]);
+        for (u32 k = reclaim_first[best], end = reclaim_first[best + 1]; k < end;) {
+            u32 run = k + 1;
+            while (run < end && reclaim_order[run] == reclaim_order[run - 1] + 1) ++run;
+            if (droppable && !droppable(u64(reclaim_order[k]) * page, u64(reclaim_order[run - 1] + 1) * page))
+                for (u32 j = k; j < run; ++j) all &= !refused(reclaim_order[j]);
+            k = run;
+        }
         if (all)
             for (u32 k = reclaim_first[best]; k < reclaim_first[best + 1]; ++k) drop(reclaim_order[k]);
     }
