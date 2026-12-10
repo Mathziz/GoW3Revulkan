@@ -552,9 +552,23 @@ void AwaitCopies() {
     if (s <= lag) return;
     const u64 n = s - lag;
     if (copied.load(std::memory_order_acquire) >= n) return;
+    constexpr auto kCopyWait = std::chrono::seconds(10);
     const auto start = std::chrono::steady_clock::now();
-    const auto deadline = start + std::chrono::seconds(10);
+    auto deadline = start + kCopyWait;
+    bool first_copy = false;
     for (u64 done; (done = copied.load(std::memory_order_acquire)) < n;) {
+        // No limit before the renderer's first copy: its start (the pipelines from the cache, 10-11 s on a GTX 750 Ti) would
+        // otherwise let the reset hand submit 1's arenas to the next pass before the copy reads them.
+        if (!done) {
+            first_copy = true;
+#ifdef _WIN32
+            WaitOnAddress(&copied, &done, sizeof(done), INFINITE);
+#else
+            Common::FutexWait(copied, done);
+#endif
+            deadline = std::chrono::steady_clock::now() + kCopyWait;
+            continue;
+        }
         const auto remaining = deadline - std::chrono::steady_clock::now();
         if (remaining <= std::chrono::steady_clock::duration::zero()) {  // the copy needs nothing from the game thread
             Log(std::format("GPU thread: submit {} not copied after 10 s (copied {}); the frame loop goes on", n, copied.load()));
@@ -566,6 +580,8 @@ void AwaitCopies() {
         Common::FutexWait(copied, done, remaining);
 #endif
     }
+    if (const auto held = std::chrono::steady_clock::now() - start; first_copy && held >= kCopyWait)
+        Log(std::format("GPU thread: the frame loop waited {:.1f} s for the renderer's first copy (its start)", std::chrono::duration<double>(held).count()));
     GOW3_DIAG temp_held.fetch_add(1, std::memory_order_relaxed),
         temp_held_us.fetch_add(u64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
 }
