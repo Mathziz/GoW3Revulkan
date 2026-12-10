@@ -101,7 +101,8 @@ const std::vector<KeyInput>& KeyInputs() {
             list.push_back({std::to_string(i), ImGuiKey(ImGuiKey_0 + i), std::to_string(i)});
             list.push_back({"kp" + std::to_string(i), ImGuiKey(ImGuiKey_Keypad0 + i), "NUM " + std::to_string(i)});
         }
-        for (int i = 1; i <= 12; ++i) list.push_back({"f" + std::to_string(i), ImGuiKey(ImGuiKey_F1 + i - 1), "F" + std::to_string(i)});
+        // F1 opens and closes this screen, so it is not bound.
+        for (int i = 2; i <= 12; ++i) list.push_back({"f" + std::to_string(i), ImGuiKey(ImGuiKey_F1 + i - 1), "F" + std::to_string(i)});
         list.insert(list.end(), {
             {"space", ImGuiKey_Space, "SPACE"}, {"enter", ImGuiKey_Enter, "ENTER"}, {"tab", ImGuiKey_Tab, "TAB"},
             {"backspace", ImGuiKey_Backspace, "BACKSPACE"}, {"delete", ImGuiKey_Delete, "DELETE"}, {"insert", ImGuiKey_Insert, "INSERT"},
@@ -253,12 +254,12 @@ constexpr int tab_count = int(std::size(pages));
 class Screen final : public ImGui::Layer {
 public:
     void Configure(const Config& config) { boot_config = config; }
-    void Open(bool title) {
-        if (shown.exchange(true)) return;
-        from_title = title;
+    bool Open() {
+        if (shown.exchange(true)) return false;
         ImGui::Core::AcquireGamepadInputCapture(); // the game does not see the pad while this is up
         restart = true;
         AddLayer(this);
+        return true;
     }
     void Draw() override;
 
@@ -1159,7 +1160,7 @@ void Screen::Draw() {
                          IsKeyPressed(ImGuiKey_KeypadEnter, false) || IsKeyPressed(ImGuiKey_Space, false);
     const bool triangle = IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || IsKeyPressed(ImGuiKey_Insert, false);
     const Item* item = Focused();
-    if (IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || IsKeyPressed(ImGuiKey_Escape, false)) act = Act::Close; // no repeat: holding Escape after a cancelled capture must not close
+    if (IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || IsKeyPressed(ImGuiKey_Escape, false) || IsKeyPressed(ImGuiKey_F1, false)) act = Act::Close; // no repeat: holding Escape after a cancelled capture must not close
     else if (IsKeyPressed(ImGuiKey_GamepadL1, false) || IsKeyPressed(ImGuiKey_PageUp, false)) act = Act::PrevTab;
     else if (IsKeyPressed(ImGuiKey_GamepadR1, false) || IsKeyPressed(ImGuiKey_PageDown, false)) act = Act::NextTab;
     else if (!item) {
@@ -1224,5 +1225,5 @@ void Screen::Draw() {
 } // namespace
 
 void Configure(const Config& config) { screen.Configure(config); }
-void Open(bool from_title) { screen.Open(from_title); }
+bool Open() { return screen.Open(); }
 } // namespace Gow3::ControlsUi

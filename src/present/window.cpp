@@ -19,6 +19,7 @@
 #endif
 #include "orbis/common/elf_info.h"
 #include "orbis/core/emulator_settings.h"
+#include "ui/controls_ui.h"
 #include "ui/imgui_core.h"
 #include "ui/translation.h"
 #include "input/controller.h"
@@ -553,6 +554,11 @@ void RunEventLoop(const std::filesystem::path& log_path, const std::filesystem::
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Tr("Could not restart the game"), error.what(), window);
                 continue;
             }
+        }
+        // F1 opens the controls and tools screen; while it is up, the screen itself takes F1 to close.
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F1 && !event.key.repeat && !prompt_active && ControlsUi::Open()) {
+            if (ImGui::Core::MustKeepDrawing()) ImGui::Core::NewFrame();
+            continue;
         }
         const bool captured = ImGui::Core::ProcessEvent(event);
         if (ImGui::Core::MustKeepDrawing()) ImGui::Core::NewFrame();
