@@ -3,6 +3,7 @@
 #include "gpu/shaders/shader_runtime.h"
 #include <bit>
 #include <zstd.h>
+#include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_jit.h"
 #include "gpu/shaders/shader_recipes.h"
 #include "gpu/textures.h"
@@ -646,12 +647,31 @@ void Renderer::Impl::LoadPipelineCache() {
     if (hdr.magic != kMagic || hdr.format != kFormat || hdr.binary_seed != binary_seed || hdr.raw_size == 0 ||
         hdr.raw_size > kPipelineCacheMax || hdr.packed_size == 0 || u64(total) != sizeof(Header) + hdr.packed_size)
         return CreatePipelineCache({});
-    std::vector<u8> packed(size_t(hdr.packed_size));
-    if (!in.read(reinterpret_cast<char*>(packed.data()), std::streamsize(packed.size()))) return CreatePipelineCache({});
-    const Clock::time_point t_read = Clock::now();
-    std::vector<u8> raw(size_t(hdr.raw_size));
-    const size_t got = ZSTD_decompress(raw.data(), raw.size(), packed.data(), packed.size());
-    if (ZSTD_isError(got) || got != hdr.raw_size) return CreatePipelineCache({});
+    // Read and unpacked a piece at a time: the startup screen follows the read, and the packed file is never held whole. The
+    // unpacked bytes are the same whole buffer as before, so their hash (the header's, and the AOT check's stamp) is too.
+    constexpr size_t kPiece = 4u << 20;
+    const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
+    if (!dctx) return CreatePipelineCache({});
+    std::vector<u8> piece(kPiece), raw(size_t(hdr.raw_size));
+    ZSTD_outBuffer out{raw.data(), raw.size(), 0};
+    Aot::cache_bytes_done.store(0, std::memory_order_relaxed);
+    Aot::cache_bytes_total.store(hdr.packed_size, std::memory_order_relaxed);
+    size_t frame_left = 1;  // ZSTD_decompressStream's 0: the frame is whole
+    for (u64 left = hdr.packed_size; left;) {
+        const size_t n = size_t(std::min<u64>(left, kPiece));
+        if (!in.read(reinterpret_cast<char*>(piece.data()), std::streamsize(n))) return CreatePipelineCache({});
+        left -= n;
+        ZSTD_inBuffer input{piece.data(), n, 0};
+        while (input.pos < input.size) {
+            const size_t in_before = input.pos, out_before = out.pos;
+            frame_left = ZSTD_decompressStream(dctx.get(), &out, &input);
+            // An error, data past the frame's end, or no progress (more unpacked bytes than the header says).
+            if (ZSTD_isError(frame_left) || (frame_left == 0 && input.pos < input.size) || (input.pos == in_before && out.pos == out_before))
+                return CreatePipelineCache({});
+        }
+        Aot::cache_bytes_done.fetch_add(n, std::memory_order_relaxed);
+    }
+    if (frame_left != 0 || out.pos != raw.size()) return CreatePipelineCache({});
     const Clock::time_point t_unpack = Clock::now();
     if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw))
         return CreatePipelineCache({});
@@ -660,9 +680,9 @@ void Renderer::Impl::LoadPipelineCache() {
     const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
     pipeline_cache_hash = hdr.raw_hash;
-    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed)", raw.size() / 1048576.0, packed.size() / 1048576.0));
-    Gow3::Log(std::format("TEMP pipeline cache load ms: read {:.0f} unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_read),
-                          ms(t_read, t_unpack), ms(t_unpack, t_hash), ms(t_hash, t_create)));
+    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed)", raw.size() / 1048576.0, hdr.packed_size / 1048576.0));
+    Gow3::Log(std::format("TEMP pipeline cache load ms: read+unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_unpack),
+                          ms(t_unpack, t_hash), ms(t_hash, t_create)));
 }
 
 // A save serializes, hashes and compresses the whole cache while the driver holds it (its compiles wait): only at the exit

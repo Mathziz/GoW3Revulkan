@@ -103,12 +103,14 @@ private:
         if (!phase || stage != current) phase = now, current = stage, samples_first = samples_count = 0, finish = -1, last = 0, fraction = 0, shown = 0;
         const double elapsed = std::chrono::duration<double>(now - *phase).count();
         const auto delta = [](auto value, auto start) { return value >= start ? value - start : 0; };
-        const bool is_pipelines = stage == Phase::Pipelines;
-        const auto total = is_pipelines ? delta(p.pipelines_total, base.pipelines_total) : delta(p.total, base.total);
-        const auto done = std::min(is_pipelines ? delta(p.pipelines_done, base.pipelines_done) : delta(p.done, base.done), total);
-        const auto total_weight = is_pipelines ? total : delta(p.total_weight, base.total_weight);
-        const auto done_weight = is_pipelines ? done : std::min(delta(p.done_weight, base.done_weight), total_weight);
-        const bool measured = stage == Phase::Index || stage == Phase::Recipes || stage == Phase::Variants || stage == Phase::Pipelines;
+        const bool is_pipelines = stage == Phase::Pipelines, is_cache = stage == Phase::Cache;
+        const u64 total = is_cache ? Gpu::Aot::cache_bytes_total.load(std::memory_order_relaxed)
+                        : is_pipelines ? delta(p.pipelines_total, base.pipelines_total) : delta(p.total, base.total);
+        const u64 done = std::min<u64>(is_cache ? Gpu::Aot::cache_bytes_done.load(std::memory_order_relaxed)
+                                       : is_pipelines ? delta(p.pipelines_done, base.pipelines_done) : delta(p.done, base.done), total);
+        const u64 total_weight = is_pipelines || is_cache ? total : delta(p.total_weight, base.total_weight);
+        const u64 done_weight = is_pipelines || is_cache ? done : std::min<u64>(delta(p.done_weight, base.done_weight), total_weight);
+        const bool measured = is_cache || stage == Phase::Index || stage == Phase::Recipes || stage == Phase::Variants || is_pipelines;
         // A stage with nothing to measure keeps an empty bar (a sweeping glow while it runs); finalizing shows it full.
         if (measured && total_weight) fraction = double(done_weight) / total_weight;
         else if (stage == Phase::Finalizing) fraction = 1;
@@ -141,7 +143,8 @@ private:
                              : finish < 0 ? StartupTr("Estimating…")
                              : Put(status_text, StartupTr("Time remaining: {}"), Duration(duration_text, std::max(0.0, finish - elapsed)));
         count_text[0] = 0;
-        if (measured && total) *PutCount(std::copy_n(" / ", 3, PutCount(count_text, done)), total) = 0;
+        if (is_cache && total) *std::copy_n(" MB", 4, PutCount(std::copy_n(" / ", 3, PutCount(count_text, done >> 20)), total >> 20)) = 0;
+        else if (measured && total) *PutCount(std::copy_n(" / ", 3, PutCount(count_text, done)), total) = 0;
 
         const char* stage_label = stage == Phase::Index      ? StartupTr("Stage I · Reading files")
                                 : stage == Phase::Recipes    ? StartupTr("Stage II · Shader recipes")

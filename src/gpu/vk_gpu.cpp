@@ -3,6 +3,7 @@
 #include "gpu/device.h"
 #include "gpu/textures.h"
 #include "gpu/renderer_impl.h"
+#include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_recipes.h"
 #include "gpu/shaders/gcn_internal.h"
 #include "main/cpu.h"
@@ -298,6 +299,8 @@ bool Renderer::Impl::Setup(std::string& error) {
     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 2, layouts, 1, &pcr};
     if (const VkResult e = vkCreatePipelineLayout(dev, &plci, nullptr, &layout); e != VK_SUCCESS) Report(std::format("vkCreatePipelineLayout {}", (int)e));
     if (caps.path != ShaderPath::Objects) {
+        // The build waits for this load: with the AOT the startup screen shows it as a stage of its own.
+        if (ShaderCache::Instance().Enabled() && ShaderCache::Instance().Kind() == CacheKind::Aot) Aot::SetPhase(Aot::Phase::Cache);
         LoadPipelineCache();
     }
     if (caps.path == ShaderPath::Gpl) SetupGplGlobals();
