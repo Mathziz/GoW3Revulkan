@@ -8,6 +8,8 @@ namespace Gow3::Splash {
 // splash this run.
 void Show(bool logos, bool wanted);
 bool NeedsFrameProbe();
+// The splash is down for good (or never came up).
+bool Gone();
 void NonBlackFrame();
 // The first-boot brightness screen is up.
 void Reveal();

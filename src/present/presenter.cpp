@@ -504,6 +504,13 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
             Splash::NonBlackFrame();
         frame.probed = false;
     }
+    // A slot's flag clears only after its fence passed, so with none set no submitted frame still uses the probe: its
+    // pipeline and queries go with the splash, and the startup screen leaves nothing on the GPU.
+    if (probe_pipeline && Splash::Gone() && std::ranges::none_of(frames, &Frame::probed)) {
+        vkDestroyPipeline(device, std::exchange(probe_pipeline, VK_NULL_HANDLE), nullptr);
+        vkDestroyQueryPool(device, std::exchange(probe_queries, VK_NULL_HANDLE), nullptr);
+        Log("Splash: frame probe released");
+    }
     u32 index{};
     auto* t = timing.load(std::memory_order_acquire);
     const bool take_latest = latch && fifo_available && t->DisplaySlowerThanGuest();

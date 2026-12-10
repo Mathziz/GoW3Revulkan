@@ -328,6 +328,7 @@ void Priority::Step() {
     }
 }
 
+bool Gone() { return state.load(std::memory_order_acquire) == State::Gone; }
 bool NeedsFrameProbe() { return probe_frames.load(std::memory_order_acquire) && !first_frame.load(std::memory_order_acquire); }
 void NonBlackFrame() {
     auto expected = std::chrono::steady_clock::rep{};
