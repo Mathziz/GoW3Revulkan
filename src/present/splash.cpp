@@ -3,13 +3,12 @@
 #include <imgui.h>
 #include <fmt/format.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <deque>
-#include <format>
 #include <optional>
 #include <string>
 #ifdef _WIN32
@@ -35,18 +34,31 @@ std::atomic<State> state{State::Pending};  // of the layer
 std::atomic<bool> probe_frames;
 std::atomic<std::chrono::steady_clock::rep> first_frame{};
 
-std::string Duration(double seconds) {
+// The texts of a frame are made in place: the screen draws every frame and allocates nothing for it.
+template <size_t N, class... Args>
+const char* Put(char (&out)[N], fmt::string_view format, const Args&... args) {
+    *fmt::format_to_n(out, N - 1, fmt::runtime(format), args...).out = 0;
+    return out;
+}
+
+const char* Duration(char (&out)[16], double seconds) {
     unsigned s = unsigned(std::ceil(seconds));
     if (s >= 60) s = (s + 2) / 5 * 5;  // a long wait is not known to the second
-    return std::format("{}:{:02}", s / 60, s % 60);
+    return Put(out, "{}:{:02}", s / 60, s % 60);
 }
 
-std::string FormatCount(u64 val) {
-    std::string s = std::to_string(val);
-    for (int n = static_cast<int>(s.length()) - 3; n > 0; n -= 3) s.insert(n, 1, ' ');
-    return s;
+// Digits in groups of three split by spaces; returns the end.
+char* PutCount(char* out, u64 value) {
+    char digits[20];
+    int n = 0;
+    do digits[n++] = char('0' + value % 10), value /= 10;
+    while (value);
+    while (n) {
+        *out++ = digits[--n];
+        if (n && n % 3 == 0) *out++ = ' ';
+    }
+    return out;
 }
-
 
 bool AotRunning() {
     auto& cache = Gpu::ShaderCache::Instance();
@@ -88,7 +100,7 @@ private:
             p = cache.Snapshot();
         } while (stage != Gpu::Aot::phase.load(std::memory_order_acquire));
         const auto now = std::chrono::steady_clock::now();
-        if (!phase || stage != current) phase = now, current = stage, samples.clear(), finish = -1, last = 0, fraction = 0;
+        if (!phase || stage != current) phase = now, current = stage, samples_first = samples_count = 0, finish = -1, last = 0, fraction = 0, shown = 0;
         const double elapsed = std::chrono::duration<double>(now - *phase).count();
         const auto delta = [](auto value, auto start) { return value >= start ? value - start : 0; };
         const bool is_pipelines = stage == Phase::Pipelines;
@@ -103,9 +115,12 @@ private:
         const bool indeterminate = !measured && stage != Phase::Finalizing;
 
         if (measured && total && done < total) {
-            if (samples.empty() || elapsed - samples.back().first >= 0.1) samples.push_back({elapsed, double(done_weight)});
-            while (samples.size() > 2 && elapsed - samples.front().first > 10) samples.pop_front();
-            const double span = samples.back().first - samples.front().first, work = samples.back().second - samples.front().second;
+            if (!samples_count || elapsed - Sample(samples_count - 1).first >= 0.1) {
+                if (samples_count == samples.size()) samples_first = (samples_first + 1) % samples.size(), --samples_count;
+                samples[(samples_first + samples_count++) % samples.size()] = {elapsed, double(done_weight)};
+            }
+            while (samples_count > 2 && elapsed - Sample(0).first > 10) samples_first = (samples_first + 1) % samples.size(), --samples_count;
+            const double span = Sample(samples_count - 1).first - Sample(0).first, work = Sample(samples_count - 1).second - Sample(0).second;
             if (span >= 2 && work > 0) {
                 const double estimate = elapsed + double(total_weight - done_weight) * span / work;
                 finish = finish < 0 ? estimate : finish + (estimate - finish) * (1 - std::exp(-(elapsed - last) / 4));
@@ -113,31 +128,39 @@ private:
         }
         last = elapsed;
 
-        const bool counting = measured && total && done < total;
-        const std::string status = !counting ? StartupTr(stage == Phase::Finalizing ? "Saving the cache…" : "Preparing…")
-                                   : finish < 0 ? StartupTr("Estimating…")
-                                   : fmt::format(fmt::runtime(StartupTr("Time remaining: {}")), Duration(std::max(0.0, finish - elapsed)));
-        const auto count = measured && total ? std::format("{} / {}", FormatCount(done), FormatCount(total)) : std::string{};
+        // The bar follows the work with a short lag instead of a step per job; a long frame (file reads) moves it no further
+        // than a tenth of a second would.
+        constexpr float kFollowSeconds = 0.25f;
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+        const float target = static_cast<float>(fraction);
+        shown = target < shown ? target : shown + (target - shown) * (1.0f - std::exp(-dt / kFollowSeconds));
 
-        const std::string stage_label = stage == Phase::Index      ? StartupTr("Stage I · Reading files")
-                                      : stage == Phase::Recipes    ? StartupTr("Stage II · Shader recipes")
-                                      : stage == Phase::Catalog    ? StartupTr("Stage III · Reading the catalog")
-                                      : stage == Phase::Variants   ? StartupTr("Stage IV · Shaders")
-                                      : stage == Phase::Pipelines  ? StartupTr("Stage V · Pipelines")
-                                      : stage == Phase::Finalizing ? fmt::format(fmt::runtime(StartupTr("Stage {} · Finalizing")),
-                                            Gpu::Aot::has_pipelines_phase.load(std::memory_order_acquire) ? "VI" : "V")
-                                      : StartupTr("Starting");
+        const bool counting = measured && total && done < total;
+        char status_text[96], duration_text[16], count_text[64], stage_text[96];
+        const char* status = !counting ? StartupTr(stage == Phase::Finalizing ? "Saving the cache…" : "Preparing…")
+                             : finish < 0 ? StartupTr("Estimating…")
+                             : Put(status_text, StartupTr("Time remaining: {}"), Duration(duration_text, std::max(0.0, finish - elapsed)));
+        count_text[0] = 0;
+        if (measured && total) *PutCount(std::copy_n(" / ", 3, PutCount(count_text, done)), total) = 0;
+
+        const char* stage_label = stage == Phase::Index      ? StartupTr("Stage I · Reading files")
+                                : stage == Phase::Recipes    ? StartupTr("Stage II · Shader recipes")
+                                : stage == Phase::Catalog    ? StartupTr("Stage III · Reading the catalog")
+                                : stage == Phase::Variants   ? StartupTr("Stage IV · Shaders")
+                                : stage == Phase::Pipelines  ? StartupTr("Stage V · Pipelines")
+                                : stage == Phase::Finalizing ? Put(stage_text, StartupTr("Stage {} · Finalizing"),
+                                                                   Gpu::Aot::has_pipelines_phase.load(std::memory_order_acquire) ? "VI" : "V")
+                                : StartupTr("Starting");
 
         const float H = size.y, W = size.x;
         const float cqw = std::min(W / 100.0f, H / 56.25f);
 
-        // 1. Smooth deep gradient scrim covering the bottom 64% of the screen
+        // An obsidian scrim over the bottom of the screen carries the text.
         const ImU32 c0 = IM_COL32(5, 1, 1, 0);
         const ImU32 c1 = IM_COL32(5, 1, 1, 64);
         const ImU32 c2 = IM_COL32(5, 1, 1, 166);
         const ImU32 c3 = IM_COL32(5, 1, 1, 235);
         const ImU32 c4 = IM_COL32(5, 1, 1, 255);
-
         const float scrim_top = H * 0.360f;
         list->AddRectFilledMultiColor({0, scrim_top}, {W, scrim_top + 0.128f * H}, c0, c0, c1, c1);
         list->AddRectFilledMultiColor({0, scrim_top + 0.128f * H}, {W, scrim_top + 0.243f * H}, c1, c1, c2, c2);
@@ -150,60 +173,44 @@ private:
         auto* body = UI::g_font_body ? UI::g_font_body : font;
         const auto body_w = [&](float px, const char* txt) { return body->CalcTextSizeA(px, FLT_MAX, 0, txt).x; };
 
-        // 2. Geometry and Spacing calculations
         const float col_w = std::min(W * 0.82f, 58.0f * cqw);
         const float col_left = (W - col_w) * 0.5f;
+        const float small_size    = std::max(12.0f, 0.98f * cqw);
+        const float count_size    = std::max(13.0f, 1.2f * cqw);
+        const float subtitle_size = std::max(12.0f, 1.05f * cqw);
+        const float wordmark_size = std::max(28.0f, 3.4f * cqw);
+        const float eta_size      = std::max(12.0f, 0.9f * cqw);
+        const float bar_h         = std::max(7.0f, 0.65f * cqw);
 
-        const float small_size = std::max(12.0f, 0.98f * cqw);
-        const float title_size = std::max(18.0f, 1.75f * cqw);
-        const float eta_size   = std::max(12.0f, 0.9f * cqw);
-        const float bar_h      = std::max(7.0f, 0.65f * cqw);
-
-        const float bottom_pad = 3.4f * cqw;
-        const float y_eta = H - bottom_pad - eta_size;
+        const float y_eta = H - 3.4f * cqw - eta_size;
         const float bar_bot = y_eta - 1.1f * cqw;
         const float bar_top = bar_bot - bar_h;
-        const float subrow_y = bar_top - 0.9f * cqw - small_size;
-        const float title_y  = subrow_y - 1.6f * cqw - title_size;
+        const float subrow_y = bar_top - 0.9f * cqw - count_size;
+        const float subtitle_y = subrow_y - 2.0f * cqw - subtitle_size;
+        const float meander_h = std::max(8.0f, 0.9f * cqw);
+        const float meander_w = std::min(W * 0.5f, 30.0f * cqw);
+        const float meander_y = subtitle_y - 1.0f * cqw - meander_h;
+        const float wordmark_y = meander_y - 1.1f * cqw - wordmark_size;
 
-        const float omega_r = std::max(14.0f, 1.7f * cqw);
-        const float omega_y = title_y - 0.6f * cqw - omega_r;
+        // The port's name (not translated), gold over a crimson shadow, above a meander rule and what it is doing.
+        constexpr const char* kWordmark = "GOW3ReVulkan";
+        const float wordmark_x = (W - calc_w(wordmark_size, kWordmark)) * 0.5f;
+        const float shadow = std::max(1.5f, 0.14f * cqw);
+        list->AddText(font, wordmark_size, {wordmark_x + shadow, wordmark_y + shadow}, UI::Theme::BloodMid, kWordmark);
+        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::GoldLight, kWordmark);
+        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::GoldBronze, 1.4f);
+        const char* subtitle = StartupTr("Compiling shaders");
+        list->AddText(font, subtitle_size, {(W - calc_w(subtitle_size, subtitle)) * 0.5f, subtitle_y}, UI::Theme::GoldMuted, subtitle);
 
-        const float meander_h = std::max(10.0f, 1.15f * cqw);
-        const float meander_w = std::min(W * 0.86f, 64.0f * cqw);
-        const float meander_y = (omega_y - omega_r) - 1.4f * cqw - meander_h;
-        const float meander_x = (W - meander_w) * 0.5f;
+        // The stage on the left, its count (pipelines in stage V) on the right, on one baseline.
+        list->AddText(body, small_size, {col_left, subrow_y + count_size - small_size}, UI::Theme::TextMain, stage_label);
+        if (count_text[0])
+            list->AddText(body, count_size, {col_left + col_w - body_w(count_size, count_text), subrow_y}, UI::Theme::GoldLight, count_text);
 
-        // Draw Meander ribbon
-        UI::DrawGreekMeander(list, {meander_x, meander_y}, meander_w, meander_h, UI::Theme::GoldBronze, 1.8f);
-
-        // Draw Omega symbol with compact aura (Fundo 5 pulse)
-        const float time_val = static_cast<float>(ImGui::GetTime());
-        const float pulse = 0.5f + 0.5f * std::sin(time_val * 2.1f);
-        UI::DrawOmegaSymbol(list, {W * 0.5f, omega_y}, omega_r, UI::Theme::GoldBronze, pulse, true);
-
-        // Draw Title: COMPILING SHADERS
-        const char* title_str = StartupTr("Compiling shaders");
-        const float title_w = calc_w(title_size, title_str);
-        // Shadow
-        list->AddText(font, title_size, {(W - title_w) * 0.5f + 1.0f, title_y + 1.5f}, IM_COL32(0, 0, 0, 220), title_str);
-        list->AddText(font, title_size, {(W - title_w) * 0.5f, title_y}, UI::Theme::GoldLight, title_str);
-
-        // Draw Subrow: Stage name on left, count on right
-        list->AddText(body, small_size, {col_left, subrow_y}, UI::Theme::TextMain, stage_label.c_str());
-        if (!count.empty()) {
-            const float count_w = body_w(small_size, count.c_str());
-            list->AddText(body, small_size, {col_left + col_w - count_w, subrow_y}, UI::Theme::TextMain, count.c_str());
-        }
-
-        // Draw Arterial Blood Trench Progress Bar (Clean, no drip pins)
-        // Trench background
         list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + col_w, bar_bot},
-            UI::Theme::BloodTrenchDark, UI::Theme::BloodTrenchDark,
-            UI::Theme::BloodTrenchMid, UI::Theme::BloodTrenchMid);
-
-        // Liquid blood fill
-        const float fill_w = std::clamp(col_w * static_cast<float>(fraction), 0.0f, col_w);
+            UI::Theme::BloodTrenchDark, UI::Theme::BloodTrenchDark, UI::Theme::BloodTrenchMid, UI::Theme::BloodTrenchMid);
+        const float time_val = static_cast<float>(ImGui::GetTime());
+        const float fill_w = std::clamp(col_w * shown, 0.0f, col_w);
         if (indeterminate) {
             const float segment = col_w * 0.22f, t = std::fmod(time_val / 1.8f, 1.0f);
             const float from = col_left - segment + t * (col_w + segment);
@@ -212,8 +219,7 @@ private:
                 list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, UI::Theme::BloodCore, UI::Theme::BloodCore, UI::Theme::BloodDeep, UI::Theme::BloodDeep);
         } else if (fill_w > 1.0f) {
             list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + fill_w, bar_bot},
-                UI::Theme::BloodCore, UI::Theme::BloodCore,
-                UI::Theme::BloodDeep, UI::Theme::BloodDeep);
+                UI::Theme::BloodCore, UI::Theme::BloodCore, UI::Theme::BloodDeep, UI::Theme::BloodDeep);
 
             const float reference_radius = std::max(bar_h * 1.1f, col_w * 0.035f);
             const float glow_radius = reference_radius * 2.125f;
@@ -232,19 +238,21 @@ private:
                     const float a = opacity[i] + (opacity[i + 1] - opacity[i]) * ((x - from) / (to - from));
                     return IM_COL32(255, 255, 255, static_cast<int>(255.0f * a));
                 };
-                const ImU32 c0 = color(left), c1 = color(right);
-                list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, c0, c1, c1, c0);
+                const ImU32 g0 = color(left), g1 = color(right);
+                list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, g0, g1, g1, g0);
             }
+            // A gold edge where the work is.
+            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::GoldLight);
         }
-
-        // Gold bronze border
         list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::GoldBronze, 1.0f, 0, 1.5f);
 
-        // Status below the bar: the estimate for the stage, or what it is doing
-        list->AddText(body, eta_size, {(W - body_w(eta_size, status.c_str())) * 0.5f, y_eta}, UI::Theme::TextMain, status.c_str());
+        // Below the bar: the estimate for the stage, or what it is doing.
+        list->AddText(body, eta_size, {(W - body_w(eta_size, status)) * 0.5f, y_eta}, UI::Theme::TextMain, status);
 
         if (stage != Phase::Finalizing) DrawSkip(list, size, cqw, y_eta + eta_size * 0.5f, small_size);
     }
+
+    const std::pair<double, double>& Sample(size_t k) const { return samples[(samples_first + k) % samples.size()]; }
 
     // Holding Circle (or Escape) closes the ring around its button; a full ring leaves the build and restarts the game with JIT
     // shaders for that run (the saved setting stays AOT).
@@ -279,9 +287,11 @@ private:
     bool logos, removed{};
     std::optional<std::chrono::steady_clock::time_point> phase;
     Gpu::Aot::Phase current = Gpu::Aot::Phase::Waiting;
-    std::deque<std::pair<double, double>> samples;
+    std::array<std::pair<double, double>, 128> samples;  // (seconds, work) of the last 10 s, every 0.1 s
+    size_t samples_first = 0, samples_count = 0;
     double finish = -1, last = 0;
     double fraction = 0;
+    float shown = 0;     // the bar as drawn, following `fraction`
     float hold = 0;      // how much of the skip ring is closed
     bool skipping{};     // the restart was requested
 };
