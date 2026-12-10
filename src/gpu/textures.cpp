@@ -2820,6 +2820,21 @@ void Renderer::Impl::Upload(VkCommandBuffer c, std::vector<GuestTex*>& list, Buf
             ToGeneral(c, j.g->t.img, VK_IMAGE_ASPECT_COLOR_BIT), j.g->fresh = false;
     list.clear();
     if (jobs.empty()) return;
+    // Under memory pressure the prologue's scratch holds one batch of detiled copies at a time, up to `reserve` (or the largest
+    // copy): a level load queues hundreds of MB of textures at once, and a scratch that size took the VRAM just when the mirror
+    // grows (241 MB of device buffers at the 2faf60d stall). Jobs [batch_end[k - 1], batch_end[k]) share the scratch.
+    static thread_local std::vector<size_t> batch_end;
+    batch_end.clear();
+    if (buf && need > reserve && Pressed()) {
+        need = 0;
+        for (size_t k = 0, at = 0; k < jobs.size(); ++k) {
+            if (jobs[k].scratch == ~0ull) continue;
+            const u64 size = (jobs[k].g->size + temp_align - 1) & ~(temp_align - 1);
+            if (at && at + size > reserve) batch_end.push_back(k), at = 0;
+            jobs[k].scratch = at, at += size, need = std::max<u64>(need, at);
+        }
+    }
+    batch_end.push_back(jobs.size());
     if (prologue) scratch_used = need;
     VkBuffer dst_buf = VK_NULL_HANDLE;
     u64 dst_base = 0;
@@ -2841,61 +2856,69 @@ void Renderer::Impl::Upload(VkCommandBuffer c, std::vector<GuestTex*>& list, Buf
         }
         if (!dst_buf) Note("texture upload buffer allocation failed");
     }
-    bool detiled_buf = false;
     static thread_local std::vector<VkBufferCopy> linear;  // linear textures into `dst_buf`
-    linear.clear();
-    for (auto& j : jobs) {
-        if (j.scratch == ~0ull && !j.direct) continue;
-        if (j.scratch != ~0ull && !dst_buf) {
-            j.g->reload = true;
-            if (j.g->surf && j.g->t.img == j.g->surf->img) j.g->surf->current = j.g->surf->valid_frame = ~0u, j.g->surf->valid_w = j.g->surf->valid_h = 0;
-            continue;
-        }
-        GuestTex& g = *j.g;
-        if (g.tile == 8 || g.tile == 31) {
-            linear.push_back({g.base, dst_base + j.scratch, g.size});
-            continue;
-        }
-        const VkPipeline p = Detiler(g.tile, g.bits, j.direct ? 2 : 0);
-        if (!p) continue;
-        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-        if (j.direct) {  // T#s sharing a surface image write the same bytes of one memory: no order between them, as for copies
-            const VkDescriptorBufferInfo in{mirror, g.base, g.size}, info{tables.buf, j.info, sizeof(TilingInfo)};
-            for (u32 m = 0; m < g.img_levels; ++m) {
-                const VkDescriptorImageInfo dst{VK_NULL_HANDLE, MipView(g, m, true), VK_IMAGE_LAYOUT_GENERAL};
-                const VkWriteDescriptorSet w[]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &in},
-                                               {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &info},
-                                               {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst}};
-                PushDescriptors(c, VK_PIPELINE_BIND_POINT_COMPUTE, tiling_layout, 0, 3, w);
-                DispatchDetile(c, m, g.mips[m].size, g.bits);
+    for (size_t b = 0, first = 0; b < batch_end.size(); first = batch_end[b++]) {
+        const std::span<Job> batch(jobs.data() + first, batch_end[b] - first);
+        // The batch before still copies out of the scratch this one writes (write after read), and its detiles wrote mips past the
+        // image's that no copy reads (write after write: available since the barrier before its copies, made visible here).
+        if (b)
+            StageBarrier(c, VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        bool detiled_buf = false;
+        linear.clear();
+        for (auto& j : batch) {
+            if (j.scratch == ~0ull && !j.direct) continue;
+            if (j.scratch != ~0ull && !dst_buf) {
+                j.g->reload = true;
+                if (j.g->surf && j.g->t.img == j.g->surf->img) j.g->surf->current = j.g->surf->valid_frame = ~0u, j.g->surf->valid_w = j.g->surf->valid_h = 0;
+                continue;
             }
-            continue;
+            GuestTex& g = *j.g;
+            if (g.tile == 8 || g.tile == 31) {
+                linear.push_back({g.base, dst_base + j.scratch, g.size});
+                continue;
+            }
+            const VkPipeline p = Detiler(g.tile, g.bits, j.direct ? 2 : 0);
+            if (!p) continue;
+            vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+            if (j.direct) {  // T#s sharing a surface image write the same bytes of one memory: no order between them, as for copies
+                const VkDescriptorBufferInfo in{mirror, g.base, g.size}, info{tables.buf, j.info, sizeof(TilingInfo)};
+                for (u32 m = 0; m < g.img_levels; ++m) {
+                    const VkDescriptorImageInfo dst{VK_NULL_HANDLE, MipView(g, m, true), VK_IMAGE_LAYOUT_GENERAL};
+                    const VkWriteDescriptorSet w[]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &in},
+                                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &info},
+                                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst}};
+                    PushDescriptors(c, VK_PIPELINE_BIND_POINT_COMPUTE, tiling_layout, 0, 3, w);
+                    DispatchDetile(c, m, g.mips[m].size, g.bits);
+                }
+                continue;
+            }
+            detiled_buf = true;
+            const VkDescriptorBufferInfo in{mirror, g.base, g.size}, out{dst_buf, dst_base + j.scratch, g.size}, info{tables.buf, j.info, sizeof(TilingInfo)};
+            const VkWriteDescriptorSet w[]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &in},
+                                           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &out},
+                                           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &info}};
+            PushDescriptors(c, VK_PIPELINE_BIND_POINT_COMPUTE, tiling_layout, 0, 3, w);
+            for (u32 m = 0; m < g.levels; ++m) DispatchDetile(c, m, g.mips[m].size, g.bits);
         }
-        detiled_buf = true;
-        const VkDescriptorBufferInfo in{mirror, g.base, g.size}, out{dst_buf, dst_base + j.scratch, g.size}, info{tables.buf, j.info, sizeof(TilingInfo)};
-        const VkWriteDescriptorSet w[]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &in},
-                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &out},
-                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &info}};
-        PushDescriptors(c, VK_PIPELINE_BIND_POINT_COMPUTE, tiling_layout, 0, 3, w);
-        for (u32 m = 0; m < g.levels; ++m) DispatchDetile(c, m, g.mips[m].size, g.bits);
-    }
-    if (!linear.empty()) vkCmdCopyBuffer(c, mirror, dst_buf, (u32)linear.size(), linear.data());
-    if (detiled_buf || !linear.empty())  // one barrier for both ways into `dst_buf`
-        StageBarrier(c, (detiled_buf ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0) | (linear.empty() ? 0 : VK_PIPELINE_STAGE_2_COPY_BIT),
-                     (detiled_buf ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0) | (linear.empty() ? 0 : VK_ACCESS_2_TRANSFER_WRITE_BIT),
-                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    for (auto& j : jobs) {
-        if (j.direct) continue;
-        if (j.scratch != ~0ull && !dst_buf) continue;
-        GuestTex& g = *j.g;
-        static thread_local std::vector<VkBufferImageCopy> regions;
-        regions.clear();
-        for (u32 m = 0; m < g.img_levels; ++m)
-            regions.push_back({(j.scratch == ~0ull ? g.base : dst_base + j.scratch) + g.mips[m].offset, g.mips[m].pitch, g.mips[m].height,
-                               {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, g.layers},
-                               {},
-                               {std::max(g.w >> m, 1u), std::max(g.h >> m, 1u), std::max(g.d >> m, 1u)}});
-        vkCmdCopyBufferToImage(c, j.scratch == ~0ull ? mirror : dst_buf, g.t.img, VK_IMAGE_LAYOUT_GENERAL, (u32)regions.size(), regions.data());
+        if (!linear.empty()) vkCmdCopyBuffer(c, mirror, dst_buf, (u32)linear.size(), linear.data());
+        if (detiled_buf || !linear.empty())  // one barrier for both ways into `dst_buf`
+            StageBarrier(c, (detiled_buf ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0) | (linear.empty() ? 0 : VK_PIPELINE_STAGE_2_COPY_BIT),
+                         (detiled_buf ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0) | (linear.empty() ? 0 : VK_ACCESS_2_TRANSFER_WRITE_BIT),
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        for (auto& j : batch) {
+            if (j.direct) continue;
+            if (j.scratch != ~0ull && !dst_buf) continue;
+            GuestTex& g = *j.g;
+            static thread_local std::vector<VkBufferImageCopy> regions;
+            regions.clear();
+            for (u32 m = 0; m < g.img_levels; ++m)
+                regions.push_back({(j.scratch == ~0ull ? g.base : dst_base + j.scratch) + g.mips[m].offset, g.mips[m].pitch, g.mips[m].height,
+                                   {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, g.layers},
+                                   {},
+                                   {std::max(g.w >> m, 1u), std::max(g.h >> m, 1u), std::max(g.d >> m, 1u)}});
+            vkCmdCopyBufferToImage(c, j.scratch == ~0ull ? mirror : dst_buf, g.t.img, VK_IMAGE_LAYOUT_GENERAL, (u32)regions.size(), regions.data());
+        }
     }
     Barrier(c, frag);
 }
