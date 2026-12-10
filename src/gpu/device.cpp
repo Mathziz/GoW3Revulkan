@@ -804,11 +804,12 @@ void Renderer::Impl::LoadDeviceFunctions() {
         stage_chunk_size = 32ull << 20;
         temp_chunk_size = 16ull << 20;
     }
-    // 2 GB of VRAM (a GeForce GTX 750 Ti): the mirror grows by 32 MB chunks, which fit the gaps of a nearly full heap and leave
-    // less of the last one unused, and a frame slot's staging has one 16 MB VRAM twin (a frame stages a few MB; the chunks a
-    // level load adds are copied from the host).
+    // 2 GB of VRAM (a GeForce GTX 750 Ti): the mirror grows by 8 MB chunks, which fit the gaps of a nearly full heap and leave
+    // less of the last one unused. Reclaim returns only whole chunks without a pinned page: the ~26 MB of GPU-written pins sat
+    // in 14 of 21 chunks of 32 MB but in only 27 of 84 groups of 8 MB. A frame slot's staging has one 16 MB VRAM twin (a frame
+    // stages a few MB; the chunks a level load adds are copied from the host).
     if (!integrated && mem.memoryHeaps[vram_heap].size <= (2560ull << 20)) {
-        chunk_size = 32ull << 20;
+        chunk_size = 8ull << 20;
         stage_chunk_size = 16ull << 20;
         stage_twins = 1;
     }
