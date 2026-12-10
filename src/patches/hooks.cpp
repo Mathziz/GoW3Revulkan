@@ -943,7 +943,7 @@ std::jthread drain_thread;
 // Title menu: entries added to the `mainShell` script of SHELL.WAD in memory (research/menu-inicial-script.md). The script is a state
 // machine run by a bytecode VM. The title menu reuses the ten-row UIVideosSubmenuAG list group.
 namespace TitleMenu {
-constexpr u32 kQuitTarget = 0xffffff00, kOptionsTarget = 0xfffffc00, kFirstItemTarget = 0xfffffb00, kBeforeNewGameTarget = 0xfffffa00, kContinueTarget = 0xfffff900,
+constexpr u32 kQuitTarget = 0xffffff00, kFirstItemTarget = 0xfffffb00, kBeforeNewGameTarget = 0xfffffa00, kContinueTarget = 0xfffff900,
               kRefreshContinueTarget = 0xfffff800;
 // The pause options' settings page: entering it (the low bit set when the options were opened from the title), going back
 // from it, and its rows' moves and value changes (the row in bits 4 to 7; the low bits: 0 back, 1 forward, 2 Cross).
@@ -954,12 +954,11 @@ constexpr u32 kTurnOnState = 0xe4, kMainState = 0xf8, kNewGameState = 0x114, kLo
 // Load: X requests the load; 0x14b comes with 1 when it starts and 0 when it ends (the body, from the jz on, runs only for 0);
 // 0x149 when the loaded game starts.
 constexpr u32 kLoadHandler = 0xe6b, kLoadClosedHandler = 0xe9a, kLoadClosedJump = 0xea8, kLoadClosedEnd = 0xece, kGameStartHandler = 0xecf;
-constexpr u32 kMainItemSize = 0x34, kReVulkanState = kMainShellSize - 4,
-              kQuitState = kReVulkanState + kMainItemSize, kContinueState = kQuitState + kMainItemSize,
+constexpr u32 kMainItemSize = 0x34, kQuitState = kMainShellSize - 4, kContinueState = kQuitState + kMainItemSize,
               kContinueLoadState = kContinueState + kMainItemSize, kContinueLoadSize = 0x40;
-enum MainRow : u32 { ContinueRow, NewGameRow, LoadRow, OptionsRow, TreasuresRow, ReVulkanRow, QuitRow, kMainRows };
+enum MainRow : u32 { ContinueRow, NewGameRow, LoadRow, OptionsRow, TreasuresRow, QuitRow, kMainRows };
 constexpr const char* kMainLabels[kMainRows] = {
-    "Continue", "[msg_A[8001]]", "[msg_A[8002]]", "[msg_A[8003]]", "[msg_A[8004]]", "ReVulkan", "[msg_A[4012]]",
+    "Continue", "[msg_A[8001]]", "[msg_A[8002]]", "[msg_A[8003]]", "[msg_A[8004]]", "[msg_A[4012]]",
 };
 constexpr char kSelectClip[] = "menuItem0Select";
 constexpr const char* kOptionsLabel = "PC Settings"; // the pause options' row, and the title of the page it opens
@@ -1152,8 +1151,7 @@ std::vector<u8> Build(const u8* blob) {
         for (u32 i = 0; i < entries.size(); ++i) PutBe32(at + 0xc + 4 * i, entries[i]);
     };
     struct Item { u32 row, state, up, down, select; };
-    for (const Item& item : {Item{ReVulkanRow, kReVulkanState, kTreasuresState, kQuitState, kOptionsTarget},
-                             Item{QuitRow, kQuitState, kReVulkanState, kFirstItemTarget, kQuitTarget},
+    for (const Item& item : {Item{QuitRow, kQuitState, kTreasuresState, kFirstItemTarget, kQuitTarget},
                              Item{ContinueRow, kContinueState, kQuitState, kNewGameState, kContinueTarget}}) {
         u32 on_enter, on_leave;
         focus(main_select(item.row), on_enter, on_leave);
@@ -1183,7 +1181,7 @@ std::vector<u8> Build(const u8* blob) {
     out.resize((out.size() + 3) & ~3);
     *reinterpret_cast<u32*>(&out[8]) = u32(out.size());
     // Keep the native handlers and replace just the two edges of the original navigation cycle.
-    for (const auto& [at, old, target] : {std::tuple{0xdee + 6, kTreasuresState, kBeforeNewGameTarget}, std::tuple{0xf81 + 6, kNewGameState, kReVulkanState}}) {
+    for (const auto& [at, old, target] : {std::tuple{0xdee + 6, kTreasuresState, kBeforeNewGameTarget}, std::tuple{0xf81 + 6, kNewGameState, kQuitState}}) {
         if (Be32(&out[code_base + at]) != u32(old)) return {};
         PutBe32(&out[code_base + at], target);
     }
@@ -1363,7 +1361,7 @@ void PS4_SYSV_ABI Init(u8* script) {
     if (!*reinterpret_cast<u8**>(script + 0x50) && original && *reinterpret_cast<const u32*>(original + 8) == kMainShellSize) {
         if (patched.empty()) {
             patched = Build(original);
-            if (DebugEnabled()) Log(patched.empty() ? "Title menu: script not recognized" : "Title menu: Continue, ReVulkan and Quit entries added");
+            if (DebugEnabled()) Log(patched.empty() ? "Title menu: script not recognized" : "Title menu: Continue and Quit entries added");
         }
         if (!patched.empty()) {
             WriteMainRows(Libraries::SaveData::Dialog::HasContinueSave());
@@ -1425,10 +1423,6 @@ void PS4_SYSV_ABI Goto(u8* script, u32 state) {
     if (state == kBrightnessState && (options_script || IsResident(blob))) {
         original_goto(script, state);
         Splash::Reveal();
-        return;
-    }
-    if (state == kOptionsTarget && (title_script || options_script)) {
-        ControlsUi::Open(title_script);
         return;
     }
     if (options_script && PageAction(script, state)) return;
