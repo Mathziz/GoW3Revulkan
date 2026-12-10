@@ -7,6 +7,7 @@
 #include "debug/dump_archive.h"
 #include "gpu/gpu_thread.h"
 #include "ui/controls_ui.h"
+#include "ui/settings.h"
 #include "patches/extras.h"
 #include "patches/memory_patcher.h"
 #include "main/host.h"
@@ -944,6 +945,9 @@ std::jthread drain_thread;
 namespace TitleMenu {
 constexpr u32 kQuitTarget = 0xffffff00, kOptionsTarget = 0xfffffc00, kFirstItemTarget = 0xfffffb00, kBeforeNewGameTarget = 0xfffffa00, kContinueTarget = 0xfffff900,
               kRefreshContinueTarget = 0xfffff800;
+// The pause options' settings page: entering it (the low bit set when the options were opened from the title), going back
+// from it, and its rows' moves and value changes (the row in bits 4 to 7; the low bits: 0 back, 1 forward, 2 Cross).
+constexpr u32 kPageTarget = 0xfffff700, kPageBackTarget = 0xfffff600, kMoveTarget = 0xfffd0000, kStepTarget = 0xfffe0000;
 constexpr u32 kMainShellSize = 0xc1e0, kRows = 10, kLabelSize = 96;
 constexpr u32 kResidentSize = 0x132fe, kBrightnessState = 0x193c;
 constexpr u32 kTurnOnState = 0xe4, kMainState = 0xf8, kNewGameState = 0x114, kLoadState = 0x148, kTreasuresState = 0x1c8;
@@ -958,7 +962,11 @@ constexpr const char* kMainLabels[kMainRows] = {
     "Continue", "[msg_A[8001]]", "[msg_A[8002]]", "[msg_A[8003]]", "[msg_A[8004]]", "ReVulkan", "[msg_A[4012]]",
 };
 constexpr char kSelectClip[] = "menuItem0Select";
-constexpr std::string_view kOptionsLabel = "ReVulkan"; // the row that opens the options screen, here and in the pause options
+constexpr const char* kOptionsLabel = "PC Settings"; // the pause options' row, and the title of the page it opens
+// The page's texts are literals the host rewrites: the title, then each row's label, value with arrows and value without.
+constexpr u32 kPageRows = Settings::Page::kRows;
+constexpr u32 kTitleSlot = 0, kLabelSlot = 1, kFocusedSlot = kLabelSlot + kPageRows, kIdleSlot = kFocusedSlot + kPageRows,
+              kPageSlots = kIdleSlot + kPageRows;
 // String pool offsets (from the code base) already in the script.
 constexpr u32 kMainGroup = 0x8b5d, kVideosGroup = 0x8bfc, kHelpSelect = 0x973c, kHelpText = 0x974a; // the button help line: Select / Select + Back
 using InitFn = void(PS4_SYSV_ABI*)(u8*);
@@ -968,6 +976,7 @@ GotoFn original_goto;
 std::vector<u8> patched;
 std::vector<u8> patched_options;
 u32 main_labels_at{}, main_clips_at{}, main_initial_target{}, options_label_at{};
+u32 options_row{}, page_state{}, page_rows[kPageRows]{}; // the appended states of the pause options
 bool continue_available{};
 UI::GameLanguage menu_language{};
 
@@ -1015,7 +1024,21 @@ void RefreshLanguage() {
     menu_language = current;
     if (!patched.empty()) WriteMainRows(continue_available);
     if (!patched_options.empty())
-        WriteText(patched_options.data() + options_label_at, kLabelSize, kOptionsLabel);
+        WriteText(patched_options.data() + options_label_at, kLabelSize, UI::Tr(kOptionsLabel));
+}
+
+// The page's rows into its literals: the game's arrows on a row that can change, its arrow-wide spacers otherwise, so the
+// value keeps its place when the focus moves.
+void WritePage() {
+    const auto slot = [](u32 index) { return patched_options.data() + options_label_at + index * kLabelSize; };
+    for (u32 row = 0; row < kPageRows; ++row) {
+        const std::string value = Settings::Page::Value(row);
+        const std::string idle = value.empty() ? value : std::format("[ArrowSpacer]{}[ArrowSpacer]", value);
+        WriteText(slot(kLabelSlot + row), kLabelSize, Settings::Page::Label(row));
+        WriteText(slot(kFocusedSlot + row), kLabelSize,
+                  Settings::Page::Selectable(row) ? std::format("[ArrowSelectionL]{}[ArrowSelectionR]", value) : idle);
+        WriteText(slot(kIdleSlot + row), kLabelSize, idle);
+    }
 }
 
 bool RefreshContinue(u8* script, bool in_main_menu) {
@@ -1191,65 +1214,144 @@ bool IsResident(const u8* blob) {
            std::memcmp(blob + 0xe94d, "BrightnessSetting", sizeof("BrightnessSetting")) == 0;
 }
 
-// R_UI.WAD's SMI_R_UI. Both the title and the in-game pause enter PauseOptions.
+// R_UI.WAD's SMI_R_UI. Both the title and the in-game pause enter PauseOptions. Its PC Settings row opens a page made as
+// PauseGSettings is: a state under EnterPause whose enter fills the PauseText list (title e0 00, labels e0 01 to 08, values
+// e0 09 to 10, button help e0 1d) and goes to its first row, a child state per row, and Circle back to the row.
 std::vector<u8> BuildPauseOptions(const u8* blob) {
     constexpr u32 code_base = 0x1de4, symbols = 0x11028;
-    constexpr u32 options = 0x1424, controls = 0x1448, display = 0x14e4;
+    constexpr u32 enter_pause = 0x1288, options = 0x1424, controls = 0x1448, display = 0x14e4, gsettings = 0x1604, tutorial = 0x161c;
     constexpr u32 blank_line = 0xa2ff, controls_up = 0xa428, display_down = 0xa526;
-    constexpr u32 pause_text = 0xd52f, select_clip = 0xeeb6, select_sound = 0xd688, nav_sound = 0x2a;
+    constexpr u32 empty_text = 0xc959, pause_header = 0xd512, pause_text = 0xd52f, first_clip = 0xee76, select_clip = 0xeeb6;
+    constexpr u32 back_sound = 0xd60e, side_sound = 0xd62a, select_sound = 0xd688, help_select = 0xe53e, help_back = 0xe7f7;
+    // Subs: the up and down sound with the input delay, the delay alone (the native left and right handlers play their own
+    // sound) and the list's fade-in.
+    constexpr u32 nav_sound = 0x2a, input_delay = 0x39, fade_in = 0x4c;
+    // PauseMenu's variables (04/09 e0 xx): title, first label, first value, button help, and whether the shell opened the options.
+    constexpr u8 title_var = 0x00, label_var = 0x01, value_var = 0x09, help_var = 0x1d, from_shell_var = 0x21;
     constexpr u8 blank[]{0x16, 0xc9, 0x59, 0x09, 0xe0, 0x05, 0x43};
+    constexpr u8 nav_sound_code[]{0x16, 0xd6, 0x38, 0x13, 0x00, 0x5c, 0x43, 0x02, 0xd0, 0x0a, 0x13, 0x00, 0x6c, 0x43, 0x4b};
+    constexpr u8 fade_in_code[]{0x16, 0xe9, 0xe1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x16, 0xe9, 0x75, 0x00, 0x3f, 0x80, 0x00, 0x00,
+                                0x00, 0x3d, 0xcc, 0xcc, 0xcd, 0x01, 0x00, 0x00, 0x00, 0x05, 0x13, 0x00, 0x5a, 0x43, 0x00, 0x3e,
+                                0x99, 0x99, 0x9a, 0x13, 0x00, 0x6a, 0x43, 0x4b};
     const u8* const code = blob + code_base;
+    const auto text_at = [&](u32 at, const char* text) { return std::strcmp(reinterpret_cast<const char*>(code + at), text) == 0; };
     if (*reinterpret_cast<const u32*>(blob + 0xc) != code_base - 4 ||
         *reinterpret_cast<const u32*>(blob + 0x10) != symbols || blob[symbols] != 0 ||
         Be32(blob + options + 4) != 0x040000f4 || Be32(blob + display + 8) != options ||
         Be32(blob + controls + 0x18) != 0x0300a423 || Be32(blob + display + 0x24) != 0x0300a521 ||
+        Be32(blob + options + 8) != enter_pause || Be32(blob + gsettings + 8) != enter_pause || Be32(blob + tutorial + 8) != gsettings ||
         std::memcmp(code + blank_line, blank, sizeof(blank)) != 0 ||
         code[controls_up] != 0x47 || Be32(code + controls_up + 1) != display ||
         code[display_down] != 0x47 || Be32(code + display_down + 1) != controls ||
-        std::memcmp(code + pause_text, "PauseText", sizeof("PauseText")) != 0 ||
-        std::memcmp(code + select_clip, "menuItem4Select", sizeof("menuItem4Select")) != 0 ||
-        std::memcmp(code + select_sound, "SND_MM_SELECT", sizeof("SND_MM_SELECT")) != 0)
+        std::memcmp(code + nav_sound, nav_sound_code, sizeof(nav_sound_code)) != 0 ||
+        std::memcmp(code + input_delay, nav_sound_code + 7, sizeof(nav_sound_code) - 7) != 0 ||
+        std::memcmp(code + fade_in, fade_in_code, sizeof(fade_in_code)) != 0 || code[empty_text] != 0 ||
+        !text_at(pause_text, "PauseText") || !text_at(pause_header, "PauseHeader") || !text_at(select_clip, "menuItem4Select") ||
+        !text_at(select_sound, "SND_MM_SELECT") || !text_at(back_sound, "SND_MM_BACK") || !text_at(side_sound, "SND_MM_NAV_LR") ||
+        !text_at(help_select, "[msg_B[4000]] [msg_D[4000]]") || !text_at(help_back, "[msg_D[4000]]"))
         return {};
+    for (u32 i = 0; i < kPageRows; ++i)
+        if (!text_at(first_clip + i * sizeof(kSelectClip), std::format("menuItem{}Select", i).c_str())) return {};
 
-    // Literals have 16-bit offsets. Insert before the symbols, keeping the last original literal's NUL.
-    constexpr u32 label_ref = symbols + 1 - code_base;
-    constexpr u32 label_bytes = (1 + kLabelSize + 3) & ~3u;
-    static_assert(label_ref <= 0xffff);
+    // Literals have 16-bit offsets. Insert the page's before the symbols, keeping the last original literal's NUL.
+    constexpr u32 literals = symbols + 1;
+    constexpr u32 literal_bytes = (1 + kPageSlots * kLabelSize + 3) & ~3u;
+    static_assert(literals + (kPageSlots - 1) * kLabelSize - code_base <= 0xffff);
+    const auto ref = [](u32 slot) { return literals + slot * kLabelSize - code_base; };
     std::vector<u8> out(blob, blob + symbols);
-    out.resize(symbols + label_bytes);
-    options_label_at = symbols + 1;
-    WriteText(out.data() + options_label_at, kLabelSize, kOptionsLabel);
+    out.resize(symbols + literal_bytes);
+    options_label_at = literals;
+    WriteText(out.data() + options_label_at, kLabelSize, UI::Tr(kOptionsLabel));
     out.insert(out.end(), blob + symbols, blob + 4 + kResidentSize);
     out.resize((out.size() + 3) & ~3u);
-    const u32 row = u32(out.size()) - 4;
-    out.resize(out.size() + 0x34);
+    // The records first, at their sizes: the row (0x34), the page (0x18) and its rows (0x4c).
+    const auto reserve = [&](u32 size) {
+        const u32 state = u32(out.size()) - 4;
+        out.resize(out.size() + size);
+        return state;
+    };
+    options_row = reserve(0x34);
+    page_state = reserve(0x18);
+    for (u32& row : page_rows) row = reserve(0x4c);
 
     const auto block = [&](const Code& c) {
         const u32 at = u32(out.size()) - code_base;
         out.insert(out.end(), c.bytes.begin(), c.bytes.end());
         return at;
     };
+    const auto here = [&] { return u32(out.size()) - code_base; };
+    const auto put = [&](u32 state, std::span<const u32> words) {
+        for (u32 i = 0; i < words.size(); ++i) PutBe32(out.data() + state + 4 + i * 4, words[i]);
+    };
+    const auto store = [](Code& c, u32 text, u8 var) { c.Str(text).Raw({0x09, 0xe0, var}).Pop(); };
+    const auto clip = [](Code& c, u32 mode, u32 name) { c.Str(pause_text).Int(mode).Str(name).Int(3).Native(0x5a).Pop(); };
     const auto focus = [&](bool entering) {
         Code c;
         if (entering) c.Native(0x6b).Pop();
-        return block(c.Str(pause_text).Int(entering ? 8 : 9).Str(select_clip).Int(3).Native(0x5a).Pop().End());
+        clip(c, entering ? 8 : 9, select_clip);
+        return block(c.End());
     };
-    const auto navigate = [&](u32 target) {
-        return block(Code().Call(u32(out.size()) - code_base, nav_sound).Goto(target).End());
-    };
-    // Only the parent reference is needed for a Goto to enter the appended row, as in mainShell.
-    const u32 record[]{0x04000034, options, Be32(blob + display + 0xc),
-                       0x01000000 | focus(true), 0x02000000 | focus(false),
-                       0x03000000 | navigate(display), 0x800000e0, 0xec,
-                       0x03000000 | navigate(controls), 0x800000e4, 0xf0,
-                       0x03000000 | block(Code().Str(select_sound).Native(0x5c).Pop().Goto(kOptionsTarget).End()), 0xe9};
-    for (u32 i = 0; i < std::size(record); ++i) PutBe32(out.data() + row + 4 + i * 4, record[i]);
-    out[code_base + blank_line + 1] = u8(label_ref >> 8);
-    out[code_base + blank_line + 2] = u8(label_ref);
-    PutBe32(out.data() + code_base + controls_up + 1, row);
-    PutBe32(out.data() + code_base + display_down + 1, row);
+    const auto navigate = [&](u32 target) { return block(Code().Call(here(), nav_sound).Goto(target).End()); };
+    // Cross on the row tells the host where the options were opened from; the host fills the page and enters it.
+    Code open;
+    open.Str(select_sound).Native(0x5c).Pop().Raw({0x04, 0xe0, from_shell_var, 0x17, 0x00, 0x08}).Goto(kPageTarget | 1);
+    open.Raw({0x18, 0x00, 0x05}).Goto(kPageTarget).End();
+    // Only the parent reference is needed for a Goto to enter an appended state, as in mainShell.
+    const u32 row_record[]{0x04000034, options, Be32(blob + display + 0xc),
+                           0x01000000 | focus(true), 0x02000000 | focus(false),
+                           0x03000000 | navigate(display), 0x800000e0, 0xec,
+                           0x03000000 | navigate(controls), 0x800000e4, 0xf0,
+                           0x03000000 | block(open), 0xe9};
+    put(options_row, row_record);
+
+    // The labels and values into the list, a sub: the enter runs it, and so does every change (the host rewrote the texts).
+    Code refresh;
+    for (u32 i = 0; i < kPageRows; ++i) store(refresh, ref(kLabelSlot + i), u8(label_var + i));
+    for (u32 i = 0; i < kPageRows; ++i) store(refresh, ref(kIdleSlot + i), u8(value_var + i));
+    const u32 refresh_sub = block(refresh.Raw({0x4b}));
+    Code enter;
+    enter.Call(here(), refresh_sub);
+    store(enter, ref(kTitleSlot), title_var);
+    store(enter, empty_text, help_var);
+    enter.Call(here() + u32(enter.bytes.size()), fade_in);
+    for (const float scale : {0.f, 1.f}) enter.Str(pause_header).Float(scale).Float(scale).Native(0x72).Pop();
+    const u32 page_enter = block(enter.Goto(page_rows[0]).End());
+    const u32 page_back = block(Code().Str(back_sound).Native(0x5c).Pop().Goto(kPageBackTarget).End());
+    const u32 page_record[]{0x04000018, enter_pause, Be32(blob + gsettings + 0xc), 0x01000000 | page_enter, 0x03000000 | page_back, 0xeb};
+    put(page_state, page_record);
+    for (u32 i = 0; i < kPageRows; ++i) {
+        const u32 name = first_clip + i * sizeof(kSelectClip);
+        Code focused;
+        focused.Native(0x6b).Pop();
+        store(focused, i ? help_back : help_select, help_var); // Cross also turns the category
+        store(focused, ref(kFocusedSlot + i), u8(value_var + i));
+        clip(focused, 8, name);
+        const u32 on_enter = block(focused.End());
+        Code idle;
+        store(idle, ref(kIdleSlot + i), u8(value_var + i));
+        clip(idle, 9, name);
+        const u32 on_leave = block(idle.End());
+        const auto move = [&](u32 down) { return block(Code().Call(here(), nav_sound).Goto(kMoveTarget | i << 4 | down).End()); };
+        const auto step = [&](u32 how) {
+            Code c;
+            c.Call(here(), input_delay).Goto(kStepTarget | i << 4 | how);
+            c.Call(here() + u32(c.bytes.size()), refresh_sub);
+            store(c, ref(kFocusedSlot + i), u8(value_var + i));
+            return block(c.Str(side_sound).Native(0x5c).Pop().End());
+        };
+        const u32 record[]{0x0400004c, page_state, Be32(blob + tutorial + 0xc), 0x01000000 | on_enter, 0x02000000 | on_leave,
+                           0x03000000 | move(0), 0x800000e0, 0xec, 0x03000000 | move(1), 0x800000e4, 0xf0,
+                           0x03000000 | step(0), 0x800000e6, 0xf2, 0x03000000 | step(1), 0x800000e2, 0xee,
+                           0x03000000 | step(2), 0xe9};
+        put(page_rows[i], record);
+    }
+
+    out[code_base + blank_line + 1] = u8(ref(kTitleSlot) >> 8);
+    out[code_base + blank_line + 2] = u8(ref(kTitleSlot));
+    PutBe32(out.data() + code_base + controls_up + 1, options_row);
+    PutBe32(out.data() + code_base + display_down + 1, options_row);
     *reinterpret_cast<u32*>(out.data() + 8) = u32(out.size()) - 4;
-    *reinterpret_cast<u32*>(out.data() + 0x10) = symbols + label_bytes;
+    *reinterpret_cast<u32*>(out.data() + 0x10) = symbols + literal_bytes;
     return out;
 }
 
@@ -1271,7 +1373,7 @@ void PS4_SYSV_ABI Init(u8* script) {
         // All resident instances must use the same blob pointer: the VM keys shared variables by it.
         static const bool ready = [original] {
             patched_options = BuildPauseOptions(original);
-            if (DebugEnabled()) Log(patched_options.empty() ? "Options menu: script not recognized" : "Options menu: ReVulkan added");
+            if (DebugEnabled()) Log(patched_options.empty() ? "Options menu: script not recognized" : "Options menu: PC Settings page added");
             return !patched_options.empty();
         }();
         if (ready) replacement = patched_options.data();
@@ -1280,6 +1382,29 @@ void PS4_SYSV_ABI Init(u8* script) {
     original_init(script);
     if (replacement) *slot = original; // the template keeps owning its own blob
 }
+// The settings page's reserved targets; false for any other state.
+bool PageAction(u8* script, u32 state) {
+    if ((state & ~1u) == kPageTarget) {
+        Settings::Page::Enter(state & 1);
+        WritePage();
+        original_goto(script, page_state);
+    } else if (state == kPageBackTarget) {
+        Settings::Page::Leave();
+        original_goto(script, options_row);
+    } else if (state >> 16 == kMoveTarget >> 16) {
+        u32 row = state >> 4 & 15;
+        do row = (row + (state & 1 ? 1 : kPageRows - 1)) % kPageRows;
+        while (!Settings::Page::Selectable(row)); // row 0, the category, always is
+        original_goto(script, page_rows[row]);
+    } else if (state >> 16 == kStepTarget >> 16) {
+        Settings::Page::Step(state >> 4 & 15, (state & 3) != 0, (state & 3) == 2);
+        WritePage();
+    } else {
+        return false;
+    }
+    return true;
+}
+
 // 01154970(script, state): goes to a state; the reserved targets of the handlers above are host actions instead.
 void PS4_SYSV_ABI Goto(u8* script, u32 state) {
     const auto* blob = *reinterpret_cast<const u8* const*>(script + 0x50);
@@ -1306,6 +1431,7 @@ void PS4_SYSV_ABI Goto(u8* script, u32 state) {
         ControlsUi::Open(title_script);
         return;
     }
+    if (options_script && PageAction(script, state)) return;
     if (state == kQuitTarget) {
         SDL_Event quit{};
         quit.type = SDL_EVENT_QUIT;
@@ -1454,6 +1580,7 @@ void InstallHooks(Core::Module& eboot, const Config& config) {
 #endif
     configured_frame_rate = GameFrameRate(config.fps);
     ControlsUi::Configure(config);
+    Settings::Page::Configure(config);
     // Ghidra: complete prologues, verified before the detours are installed.
     constexpr u8 ray[]{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
                        0x53, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00};

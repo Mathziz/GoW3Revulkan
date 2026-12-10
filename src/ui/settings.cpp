@@ -2,10 +2,15 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <format>
 
 #include "gpu/device.h"
 #include "input/input_handler.h"
 #include "main/host.h"
+#include "present/fps_overlay.h"
+#include "present/presenter.h"
+#include "present/window.h"
+#include "ui/translation.h"
 
 namespace Gow3::Settings {
 
@@ -80,4 +85,151 @@ void ToggleFpsCounter() {
     event.type = SDL_EVENT_TOGGLE_SIMPLE_FPS;
     if (!SDL_PushEvent(&event)) Log("Cannot switch the frame rate counter");
 }
+
+namespace Page {
+namespace {
+enum class Kind : u8 { Setting, Extra, Vibration, Sharpness, FpsCounter };
+struct Item { Kind kind; u32 id; };
+constexpr Item Option(Setting setting) { return {Kind::Setting, u32(setting)}; }
+constexpr Item Cheat(Extras::Toggle toggle) { return {Kind::Extra, u32(toggle)}; }
+
+using Extras::Toggle;
+constexpr Item graphics[]{
+    Option(Setting::Msaa), Option(Setting::Filtering), Option(Setting::PostEffects), Option(Setting::Scaler),
+    Option(Setting::Shadows), Cheat(Toggle::RemoveMotionBlur), Cheat(Toggle::RemoveDofSpartan),
+};
+constexpr Item display[]{
+    Option(Setting::Resolution), Option(Setting::Fps), Option(Setting::DisplayMode), Option(Setting::Vrr),
+    Option(Setting::Vsync), Option(Setting::Reflex), {Kind::Sharpness, 0},
+};
+constexpr Item controls[]{{Kind::Vibration, 0}, Option(Setting::ButtonIcons), Cheat(Toggle::AutoQte)};
+constexpr Item cheats[]{
+    Cheat(Toggle::InfiniteHealth), Cheat(Toggle::InfiniteMagic), Cheat(Toggle::InfiniteItem), Cheat(Toggle::InfiniteRage),
+    Cheat(Toggle::MaxRedOrbs), Cheat(Toggle::InfiniteDoubleJumps), Cheat(Toggle::UnlockChaos),
+};
+constexpr Item other[]{
+    Option(Setting::SkipIntro), Option(Setting::SkipVideos), Option(Setting::Cinematics4K), {Kind::FpsCounter, 0},
+    Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot),
+};
+struct Category { const char* name; std::span<const Item> items; };
+constexpr Category categories[]{
+    {"Graphics", graphics}, {"Display", display}, {"Controls", controls}, {"Extras", cheats}, {"Other", other},
+};
+constexpr u32 kCategoryCount = u32(std::size(categories));
+static_assert(std::ranges::all_of(categories, [](const Category& c) { return c.items.size() < kRows; }));
+
+Config boot_config;
+Values values{}, boot_values{};
+bool from_title{}, fps_counter{};
+u32 category{}; // kept between visits
+
+const Item* ItemAt(u32 row) {
+    const auto items = categories[category].items;
+    return row >= 1 && row - 1 < items.size() ? &items[row - 1] : nullptr;
+}
+
+void SaveSharpness() {
+    try {
+        SaveConfigValue(PortDirectory() / PortDir::Settings / "config.cfg", "rcas_sharpness", std::to_string(Presenter::Sharpness()));
+    } catch (const std::exception& error) {
+        Log(std::format("Cannot save the sharpening: {}", error.what()));
+    }
+}
+} // namespace
+
+void Configure(const Config& config) { boot_config = config; }
+
+void Enter(bool title) {
+    from_title = title;
+    values = boot_values = ValuesOf(boot_config);
+    fps_counter = FpsOverlay::Shown(); // the window's thread switches it later
+}
+
+void Leave() {
+    if (!from_title || values == boot_values) return;
+    Config config = boot_config;
+    Apply(values, config);
+    Extras::WriteToConfig(config);
+    config.rcas_sharpness = Presenter::Sharpness();
+    if (!Window::RequestSettingsRestart(config)) Log("Cannot request settings restart");
+}
+
+bool Selectable(u32 row) {
+    if (row == 0) return true;
+    const Item* item = ItemAt(row);
+    if (!item) return false;
+    if (item->kind == Kind::Setting) return !Locked(Setting(item->id), values, from_title);
+    return item->kind != Kind::Extra || Extras::Available(Toggle(item->id));
+}
+
+std::string Label(u32 row) {
+    if (row == 0) return UI::Tr("Category");
+    const Item* item = ItemAt(row);
+    if (!item) return {};
+    const char* name = "FPS Counter";
+    const char* reason = nullptr;
+    switch (item->kind) {
+    case Kind::Setting:
+        name = settings[item->id].name;
+        // The list has no room for the whole sentence Locked gives.
+        reason = from_title ? Locked(Setting(item->id), values, true) : "Title menu only";
+        break;
+    case Kind::Extra:
+        name = ExtraOf(item->id).name;
+        if (!Extras::Available(Toggle(item->id))) reason = "Unavailable";
+        break;
+    case Kind::Vibration: name = "Vibration"; break;
+    case Kind::Sharpness: name = "RCAS Sharpening"; break;
+    case Kind::FpsCounter: break;
+    }
+    return reason ? std::format("{} ({})", UI::Tr(name), UI::Tr(reason)) : std::string(UI::Tr(name));
+}
+
+std::string Value(u32 row) {
+    if (row == 0) return std::format("{} {}/{}", UI::Tr(categories[category].name), category + 1, kCategoryCount);
+    const Item* item = ItemAt(row);
+    if (!item) return {};
+    switch (item->kind) {
+    case Kind::Setting: return UI::Tr(settings[item->id].values[values[item->id]]);
+    case Kind::Extra: return UI::Tr(on_off_values[Extras::Available(Toggle(item->id)) && Extras::Enabled(Toggle(item->id))]);
+    case Kind::Vibration: return std::format("{}%", Extras::Vibration());
+    case Kind::Sharpness: return std::format("{}%", Presenter::Sharpness());
+    case Kind::FpsCounter: return UI::Tr(on_off_values[fps_counter]);
+    }
+    return {};
+}
+
+void Step(u32 row, bool forward, bool cycle) {
+    if (!Selectable(row)) return;
+    if (row == 0) {
+        category = (category + (forward ? 1 : kCategoryCount - 1)) % kCategoryCount;
+        return;
+    }
+    const Item& item = *ItemAt(row);
+    const auto percent = [&](u32 value) { return cycle ? Cycled(value) : Stepped(value, forward); };
+    switch (item.kind) {
+    case Kind::Setting: Settings::Step(Setting(item.id), forward, values); break;
+    case Kind::Extra:
+        Extras::SetEnabled(Toggle(item.id), !Extras::Enabled(Toggle(item.id)));
+        Extras::Save();
+        break;
+    case Kind::Vibration:
+        if (const u32 value = percent(Extras::Vibration()); value != Extras::Vibration()) {
+            Extras::SetVibration(value);
+            Extras::Save();
+        }
+        break;
+    case Kind::Sharpness:
+        if (const u32 value = percent(Presenter::Sharpness()); value != Presenter::Sharpness()) {
+            Presenter::SetSharpness(value);
+            SaveSharpness();
+        }
+        break;
+    case Kind::FpsCounter:
+        fps_counter = !fps_counter;
+        ToggleFpsCounter();
+        break;
+    }
+}
+} // namespace Page
 } // namespace Gow3::Settings
