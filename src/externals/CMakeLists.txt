@@ -22,7 +22,6 @@ add_library(Dear_ImGui STATIC imgui/imgui.cpp imgui/imgui_draw.cpp imgui/imgui_t
     imgui/backends/imgui_impl_sdl3.cpp imgui/backends/imgui_impl_vulkan.cpp)
 target_include_directories(Dear_ImGui PUBLIC imgui)
 target_link_libraries(Dear_ImGui PRIVATE SDL3::SDL3 PUBLIC Vulkan::Vulkan)
-target_compile_definitions(Dear_ImGui PUBLIC IMGUI_DEFINE_MATH_OPERATORS)
 target_compile_definitions(Dear_ImGui PUBLIC IMGUI_USER_CONFIG="${PROJECT_SOURCE_DIR}/src/ui/imgui_config.h")
 add_library(xxhash STATIC xxhash/xxhash.c)
 target_include_directories(xxhash PUBLIC xxhash)
