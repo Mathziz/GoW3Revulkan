@@ -1974,7 +1974,8 @@ void Renderer::Impl::Bury(const ViewKey& k, ViewEntry& v, bool defer_elements) {
 
 // Surface views of images none of its T#s holds any more (evicted, or moved to a grown image by Regrow).
 void Renderer::Impl::PruneSurfaceViews(bool defer_elements) {
-    std::vector<std::pair<const Surface*, VkImage>> live;
+    static thread_local std::vector<std::pair<const Surface*, VkImage>> live;  // EvictTextures runs on recording threads too
+    live.clear();
     for (const auto& [h, g] : textures)
         if (g.surf) live.push_back({g.surf, g.t.img});
     std::sort(live.begin(), live.end());
