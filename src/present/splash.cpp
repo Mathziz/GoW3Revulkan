@@ -15,12 +15,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
-#include "orbis/common/elf_info.h"
 #include "orbis/core/emulator_settings.h"
 #include "ui/gow3_ui_theme.h"
 #include "ui/game_language.h"
 #include "ui/imgui_layer.h"
-#include "ui/imgui_texture.h"
 #include "ui/translation.h"
 #include "main/host.h"
 #include "gpu/shaders/shader_aot.h"
@@ -57,28 +55,22 @@ bool AotRunning() {
 
 class Layer final : public ImGui::Layer {
 public:
-    Layer(ImGui::RefCountedTexture texture, bool logos) : texture(std::move(texture)), logos(logos) {}
+    explicit Layer(bool logos) : logos(logos) {}
     void Draw() override {
         if (removed) return;
-        // Without an image the splash exists only to carry the shader compilation overlay.
         const auto first = first_frame.load(std::memory_order_acquire);
         const bool intro_ready = first && std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(first) >= std::chrono::seconds(2);
-        if (start_menu.load() || (logos && intro_ready) || (!texture && !AotRunning())) {
+        if (start_menu.load() || (logos && intro_ready)) {
             probe_frames.store(false, std::memory_order_release);
-            removed = true, texture = {};
+            removed = true;
             state.store(State::Gone, std::memory_order_release);
             RemoveLayer(this);
             return;
         }
         const ImVec2 size = ImGui::GetIO().DisplaySize;
         auto* list = ImGui::GetBackgroundDrawList();
-        list->AddRectFilled({}, size, IM_COL32_BLACK);
-        if (texture) {
-            const auto image = texture.GetTexture();
-            const float scale = std::min(size.x / image.width, size.y / image.height);
-            const ImVec2 origin{(size.x - image.width * scale) / 2, (size.y - image.height * scale) / 2};
-            list->AddImage(image.im_id, origin, {size.x - origin.x, size.y - origin.y});
-        }
+        // Drawn, not an image: the screen owns no texture, so nothing of it stays in video memory once it is gone.
+        UI::DrawBasaltBackground(list, {0, 0}, size);
         DrawProgress(list, size);
     }
 
@@ -284,7 +276,6 @@ private:
         list->AddText(font, label_size, {center.x + ring + gap, center_y - label_size * 0.55f}, UI::Theme::GoldLight, label);
     }
 
-    ImGui::RefCountedTexture texture;
     bool logos, removed{};
     std::optional<std::chrono::steady_clock::time_point> phase;
     Gpu::Aot::Phase current = Gpu::Aot::Phase::Waiting;
@@ -299,20 +290,9 @@ std::optional<Layer> layer;
 
 void Show(bool logos, bool wanted) {
     if (!wanted) return state.store(State::Gone, std::memory_order_release);
-    ImGui::RefCountedTexture texture;
-    for (const char* name : {"pic1.png", "pic0.png"}) {
-        const auto image = Common::ElfInfo::Instance().GetGameFolder() / "sce_sys" / name;
-        if (std::filesystem::exists(image) && (texture = ImGui::RefCountedTexture::DecodePngFile(image))) break;
-        Log(std::string("Cannot load ") + name);
-    }
-    // No image: a black screen only while the shader compilation overlay has something to show.
-    if (!texture && !AotRunning()) {
-        state.store(State::Gone, std::memory_order_release);
-        return Log("No splash image; starting without a splash screen");
-    }
     EmulatorSettings.SetShowSplash(true);
     probe_frames.store(logos, std::memory_order_release);
-    layer.emplace(std::move(texture), logos);
+    layer.emplace(logos);
     state.store(State::Up, std::memory_order_release);
     ImGui::Layer::AddLayer(&*layer);
 }

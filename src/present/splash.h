@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The game's own splash image (sce_sys/pic1.png, else pic0.png), drawn with ImGui from startup until the start menu, with the
-// shader compilation progress in a footer while programs compile. With no image it is a black screen, only while compiling.
+// The port's startup screen, drawn with ImGui from startup until the start menu (no texture of its own), with the shader
+// compilation progress in a footer while programs compile.
 #pragma once
 
 namespace Gow3::Splash {

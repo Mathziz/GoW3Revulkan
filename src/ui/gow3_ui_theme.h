@@ -378,9 +378,10 @@ inline void DrawBasaltBackground(ImDrawList* list, ImVec2 pos, ImVec2 size) {
     DrawSoftGlow(list, center, std::max(size.x, size.y) * 0.48f, IM_COL32(58, 15, 12, 0), 55.0f);
 
     // 3. Subtle Golden Veins
-    auto draw_vein = [&](const std::vector<ImVec2>& pts) {
+    // Drawn every frame of the startup screen: the points stay on the stack.
+    auto draw_vein = [&](std::initializer_list<ImVec2> pts) {
         if (pts.size() > 1) {
-            list->AddPolyline(pts.data(), static_cast<int>(pts.size()), Theme::GoldVein, 0, 1.3f);
+            list->AddPolyline(pts.begin(), static_cast<int>(pts.size()), Theme::GoldVein, 0, 1.3f);
         }
     };
 
