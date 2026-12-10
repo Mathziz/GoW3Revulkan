@@ -659,6 +659,7 @@ void Renderer::Impl::LoadPipelineCache() {
     CreatePipelineCache(raw);
     const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
+    pipeline_cache_hash = hdr.raw_hash;
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed)", raw.size() / 1048576.0, packed.size() / 1048576.0));
     Gow3::Log(std::format("TEMP pipeline cache load ms: read {:.0f} unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_read),
                           ms(t_read, t_unpack), ms(t_unpack, t_hash), ms(t_hash, t_create)));
@@ -717,6 +718,7 @@ void Renderer::Impl::SavePipelineCache() {
         return;
     }
     pipeline_cache_bytes = size;
+    pipeline_cache_hash = hdr.raw_hash;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB ({:.1f} MB compressed)", size / 1048576.0, packed_size / 1048576.0));
 }

@@ -152,6 +152,49 @@ void SaveKeptPipelines(const std::filesystem::path& path, u64 stamp, const std::
     if (ec) std::filesystem::remove(temporary, ec);
 }
 
+// What the last clean pipeline check (nothing compiled, failed or skipped) ran against. The same driver, pipeline cache,
+// recipes and pipeline list find every pipeline cached again, so a launch that matches skips the check.
+constexpr u32 kPlCheckMagic = 0x56503347, kPlCheckFormat = 1;  // "G3PV"
+struct PlCheckStamp {
+    u32 magic, format, vendor_id, device_id, driver_version, reserved;
+    u8 cache_uuid[VK_UUID_SIZE];
+    u64 cache_hash, recipes_hash, jobs_hash;
+};
+static_assert(sizeof(PlCheckStamp) == 64);
+
+bool LoadPlCheck(const std::filesystem::path& path, PlCheckStamp& out) {
+    std::ifstream in(path, std::ios::binary);
+    return in.read(reinterpret_cast<char*>(&out), sizeof(out)) && in.peek() == std::ifstream::traits_type::eof() &&
+           out.magic == kPlCheckMagic && out.format == kPlCheckFormat;
+}
+
+void SavePlCheck(const std::filesystem::path& path, const PlCheckStamp& stamp) {
+    auto temporary = path;
+    temporary += ".tmp";  // written whole, then put in place: a launch closed in the middle leaves no half file
+    std::error_code ec;
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(&stamp), sizeof(stamp));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(temporary, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(temporary, path, ec);
+    if (ec) std::filesystem::remove(temporary, ec);
+}
+
+u64 FileHash(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return 0;
+    std::vector<u8> bytes(size_t(in.tellg()));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) return 0;
+    return PieceHash::Stable64(bytes.data(), bytes.size());
+}
+
 } // namespace
 
 // Gets every variant the game can ask for into the cache, in this order: the recipes (what the player's runs and the JIT
@@ -510,6 +553,13 @@ void Renderer::Impl::AotBuild() {
     using Clock = std::chrono::steady_clock;  // TEMP: the build's tail after the pipeline checks
     const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     Clock::time_point t_cleanup = Clock::now();
+    const auto pipeline_cache_hash_now = [&] {
+        std::scoped_lock l(pipeline_cache_save_lock);
+        return pipeline_cache_hash;
+    };
+    const auto pl_check_path = cache.Directory() / (PieceHash::UsesAes() ? "pipeline-validated-hash2-aes.bin" : "pipeline-validated-hash2-xxh.bin");
+    PlCheckStamp pl_check{}, pl_check_last{};
+    bool pl_check_clean = false;
     if (caps.path != ShaderPath::Objects) {
         Aot::SetPhase(Aot::Phase::Pipelines);
         const auto pl_start = std::chrono::steady_clock::now();
@@ -565,7 +615,24 @@ void Renderer::Impl::AotBuild() {
                 if (cache.Contains(k) && cs_seen.insert(k).second) cs_filtered.push_back(k);
             compute_keys = std::move(cs_filtered);
         }
-        for (size_t i = 0; i < compute_keys.size() + pl_jobs.size(); ++i) cache.PipelineQueued();
+        pl_check = {kPlCheckMagic, kPlCheckFormat};
+        {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(pd, &props);
+            pl_check.vendor_id = props.vendorID, pl_check.device_id = props.deviceID, pl_check.driver_version = props.driverVersion;
+            std::memcpy(pl_check.cache_uuid, props.pipelineCacheUUID, VK_UUID_SIZE);
+            pl_check.cache_hash = pipeline_cache_hash_now();
+            pl_check.recipes_hash = FileHash(cache.Directory() / (PieceHash::UsesAes() ? "recipes-hash2-aes.bin" : "recipes-hash2-xxh.bin"));
+            std::vector<u64> job_keys;
+            job_keys.reserve(pl_jobs.size() * 2 + compute_keys.size());
+            for (const PlJob& j : pl_jobs) job_keys.push_back(j.gkey.Hash()), job_keys.push_back(j.is_wad);
+            job_keys.insert(job_keys.end(), compute_keys.begin(), compute_keys.end());
+            pl_check.jobs_hash = PieceHash::Stable64(job_keys.data(), job_keys.size() * sizeof(u64));
+        }
+        const bool checked_before = pl_check.cache_hash && LoadPlCheck(pl_check_path, pl_check_last) &&
+                                    std::memcmp(&pl_check_last, &pl_check, sizeof(pl_check)) == 0;
+        if (!checked_before)
+            for (size_t i = 0; i < compute_keys.size() + pl_jobs.size(); ++i) cache.PipelineQueued();
 
         struct AotCleanup {
             VkDevice dev;
@@ -593,7 +660,7 @@ void Renderer::Impl::AotBuild() {
                 if (ref.pl) held.insert(cache.ContentOf(k));
         }
         held.erase(0);
-        parallel(compute_keys.size(), [&](size_t i) {
+        parallel(checked_before ? 0 : compute_keys.size(), [&](size_t i) {
             const u64 key = compute_keys[i];
             if (held.contains(cache.ContentOf(key))) {
                 ++cs_cached;
@@ -716,7 +783,7 @@ void Renderer::Impl::AotBuild() {
             return it->second;
         };
 
-        parallel(pl_jobs.size(), [&](size_t i) {
+        parallel(checked_before ? 0 : pl_jobs.size(), [&](size_t i) {
             const PlJob& job = pl_jobs[i];
             const GraphicsPipelineKey& gk = job.gkey;
             u64 vs_content = 0, ps_content = 0;
@@ -801,10 +868,15 @@ void Renderer::Impl::AotBuild() {
             cache.PipelineCompleted();
         });
 
-        Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s)\n",
-            pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
-            compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
+        if (checked_before)
+            Say("AOT: pipelines: %zu graphics and %zu compute as at the last clean check (same driver, cache and recipes): not checked again\n",
+                pl_jobs.size(), compute_keys.size());
+        else
+            Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s)\n",
+                pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
+                compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
+        pl_check_clean = pl_compiled == 0 && pl_skipped == 0 && pl_failed == 0 && cs_compiled == 0 && cs_failed == 0;
         t_cleanup = Clock::now();  // the scope's end destroys the check's libraries and modules
     }
     const Clock::time_point t_keys = Clock::now();
@@ -817,6 +889,11 @@ void Renderer::Impl::AotBuild() {
     give_hot();  // again, with the binaries this build made
     const Clock::time_point t_save = Clock::now();
     if (caps.path != ShaderPath::Objects) SavePipelineCache();
+    if (pl_check_clean) {
+        // A save here holds what the check found and more: the stamp follows the saved cache.
+        pl_check.cache_hash = pipeline_cache_hash_now();
+        if (pl_check.cache_hash && std::memcmp(&pl_check_last, &pl_check, sizeof(pl_check)) != 0) SavePlCheck(pl_check_path, pl_check);
+    }
     const Clock::time_point t_finish = Clock::now();
     cache.Finish();
     const Clock::time_point t_end = Clock::now();
