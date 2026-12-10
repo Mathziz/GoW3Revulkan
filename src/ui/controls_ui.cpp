@@ -261,6 +261,7 @@ private:
     // Only the drawing thread from here on.
     bool closing{}, armed{}, first{}, pin{}, swallow{}; // swallow: the input that ended a capture is still held
     bool compile_scheduled{};
+    bool import_confirm{}; // the first press of Import saves only asks: the import restarts the game mid-play
     Act tool_error{Act::None};
     int tab{}, focus[tab_count]{}, scroll_to{-1}, activated{-1}, capturing{-1};
     float S{1.0f};
@@ -274,7 +275,7 @@ void Screen::Start() {
     closing = false, armed = false, first = true, pin = true, swallow = false;
     tab = 0, scroll_to = -1, activated = -1, capturing = -1;
     std::ranges::fill(focus, 0);
-    tool_error = Act::None;
+    tool_error = Act::None, import_confirm = false;
     for (int i = 0; i < action_count; ++i) {
         bound[i] = Input::ControllerBinding(actions[i].output);
         keys[i] = Input::KeyboardBindings(actions[i].output);
@@ -532,7 +533,9 @@ Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const 
     list->AddLine({L.right_x, y}, {L.right_edge, y}, Fade(Theme::GoldBronze, 0.23f), S);
     y += gap;
 
-    const char* label = Tr(tool.action == Act::Compile && compile_scheduled ? "Compilation scheduled" : tool.button);
+    const char* label = Tr(tool.action == Act::Compile && compile_scheduled  ? "Compilation scheduled"
+                           : tool.action == Act::Import && import_confirm ? "Confirm? Unsaved progress will be lost."
+                                                                          : tool.button);
     float size = std::max(16.0f, 1.15f * L.cqw);
     const float padding = 13.0f * S, height = 2.3f * size;
     const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x;
@@ -757,6 +760,15 @@ void Screen::Draw() {
         act = tool->action;
     }
     activated = -1;
+    // Leaving the row (pointer, tab switch) or any navigation input takes the Import confirmation back.
+    if (import_confirm) {
+        bool moved = tool != &tools[ImportTool];
+        for (const ImGuiKey key : {ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+                                   ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight,
+                                   ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_W, ImGuiKey_S, ImGuiKey_Tab})
+            moved |= IsKeyPressed(key, false);
+        if (moved || act == Act::PrevTab || act == Act::NextTab) import_confirm = false;
+    }
 
     switch (act) {
     case Act::Close: closing = true; break;
@@ -771,7 +783,14 @@ void Screen::Draw() {
         compile_scheduled = ScheduleAotBuild();
         tool_error = compile_scheduled ? Act::None : act;
         break;
-    case Act::Import: case Act::ResetSettings:
+    case Act::Import:
+        if (!import_confirm) {
+            import_confirm = true;
+            break;
+        }
+        import_confirm = false;
+        [[fallthrough]];
+    case Act::ResetSettings:
         if (act == Act::Import ? Window::RequestSaveImport() : Window::RequestResetSettings()) closing = true;
         else tool_error = act;
         break;
