@@ -2,17 +2,86 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
+#include <span>
 
 #include "gpu/device.h"
 #include "input/input_handler.h"
 #include "main/host.h"
+#include "patches/extras.h"
 #include "present/fps_overlay.h"
 #include "present/presenter.h"
 #include "present/window.h"
 #include "ui/translation.h"
 
 namespace Gow3::Settings {
+namespace {
+// The options read at boot: a change restarts the game. Each value is an index into the option's `values`, in the order of
+// its Config enum or list (config.h).
+enum class Setting : u32 {
+    Resolution, Fps, DisplayMode, Vrr, Vsync, Reflex, Msaa, Filtering, PostEffects, Scaler, Shadows,
+    SkipIntro, SkipVideos, Cinematics4K, ButtonIcons, Mechanism, Recompilation, LazyAot, Count
+};
+constexpr size_t kSettingCount = size_t(Setting::Count);
+
+constexpr const char* on_off_values[]{"Off", "On"};
+constexpr const char* resolution_values[]{"480p", "720p", "1080p", "1440p", "1800p", "4K"};
+constexpr const char* fps_values[]{"30 FPS", "40 FPS", "60 FPS", "120 FPS", "240 FPS", "480 FPS"};
+constexpr const char* display_values[]{"Windowed", "Borderless", "Exclusive"};
+constexpr const char* vsync_values[]{"FIFO", "Mailbox", "Off"};
+constexpr const char* msaa_values[]{"Off", "2x", "4x"};
+constexpr const char* filtering_values[]{"Trilinear", "4x", "8x", "16x"};
+constexpr const char* post_values[]{"Off", "FXAA", "CMAA2", "GoW3 AA", "GoW3 AA x2", "GoW3 AA x4"};
+constexpr const char* scaler_values[]{"Bilinear / Bilinear", "FSR 1 / Lanczos 2"};
+constexpr const char* shadow_values[]{"Off", "Low", "Medium", "High"};
+constexpr const char* icon_values[]{"Auto", "PlayStation", "Keyboard"};
+constexpr const char* mechanism_values[]{"JIT", "AOT"};
+constexpr const char* compilation_values[]{"Sync", "Async"};
+static_assert(std::size(resolution_values) == Resolutions.size() && std::size(fps_values) == FrameRates.size());
+static_assert(std::size(msaa_values) == MsaaLevels.size() && std::size(filtering_values) == AnisotropyLevels.size());
+
+struct SettingInfo { const char* name; std::span<const char* const> values; };
+constexpr SettingInfo settings[]{
+    {"Resolution", resolution_values},
+    {"Frame Rate", fps_values},
+    {"Display Mode", display_values},
+    {"VRR", on_off_values},
+    {"VSync", vsync_values},
+    {"NVIDIA Reflex", on_off_values},
+    {"MSAA", msaa_values},
+    {"Texture Filtering", filtering_values},
+    {"Post Effects", post_values},
+    {"Scaler", scaler_values},
+    {"Shadows", shadow_values},
+    {"Skip Opening Logos", on_off_values},
+    {"Skip Videos with X", on_off_values},
+    {"4K Cinematics", on_off_values},
+    {"Button Icons", icon_values},
+    {"Shader Mechanism", mechanism_values},
+    {"Shader Recompilation", compilation_values},
+    {"Lazy AOT", on_off_values},
+};
+static_assert(std::size(settings) == kSettingCount);
+
+using Values = std::array<u32, kSettingCount>;
+
+struct ExtraItem { const char* name; Extras::Toggle toggle; };
+constexpr ExtraItem extras[]{
+    {"Infinite Health", Extras::Toggle::InfiniteHealth},
+    {"Infinite Magic", Extras::Toggle::InfiniteMagic},
+    {"Infinite Item Meter", Extras::Toggle::InfiniteItem},
+    {"Infinite Rage of Sparta", Extras::Toggle::InfiniteRage},
+    {"Max Red Orbs", Extras::Toggle::MaxRedOrbs},
+    {"Infinite Double Jumps", Extras::Toggle::InfiniteDoubleJumps},
+    {"Unlock Chaos Difficulty", Extras::Toggle::UnlockChaos},
+    {"Automatic QTE", Extras::Toggle::AutoQte},
+    {"Remove Motion Blur", Extras::Toggle::RemoveMotionBlur},
+    {"Remove Depth of Field", Extras::Toggle::RemoveDofSpartan},
+};
+
+// The percentages (vibration, sharpening) move by this much.
+constexpr u32 kSliderStep = 10;
 
 Values ValuesOf(const Config& config) {
     Values values{};
@@ -60,6 +129,7 @@ void Apply(const Values& values, Config& config) {
     config.lazy_aot = get(Setting::LazyAot);
 }
 
+// Why the option cannot change now, or nullptr: the boot options change only from the title menu.
 const char* Locked(Setting setting, const Values& values, bool from_title) {
     const auto value = [&](Setting other) { return values[size_t(other)]; };
     if (!from_title) return "Can only be changed from the title menu.";
@@ -69,6 +139,7 @@ const char* Locked(Setting setting, const Values& values, bool from_title) {
     return nullptr;
 }
 
+// The next or previous value, wrapping around.
 void Step(Setting setting, bool forward, Values& values) {
     const u32 count = u32(settings[size_t(setting)].values.size());
     u32& value = values[size_t(setting)];
@@ -78,13 +149,15 @@ void Step(Setting setting, bool forward, Values& values) {
 const ExtraItem& ExtraOf(u32 toggle) { return *std::ranges::find(extras, Extras::Toggle(toggle), &ExtraItem::toggle); }
 
 u32 Stepped(u32 value, bool up) { return up ? std::min(100u, value + kSliderStep) : value >= kSliderStep ? value - kSliderStep : 0u; }
-u32 Cycled(u32 value) { return value >= 100u ? 0u : std::min(100u, value + kSliderStep); }
+u32 Cycled(u32 value) { return value >= 100u ? 0u : std::min(100u, value + kSliderStep); } // Cross alone walks the whole range
 
+// The counter belongs to the window's thread: it switches (and saves the choice) as F10 does.
 void ToggleFpsCounter() {
     SDL_Event event{};
     event.type = SDL_EVENT_TOGGLE_SIMPLE_FPS;
     if (!SDL_PushEvent(&event)) Log("Cannot switch the frame rate counter");
 }
+} // namespace
 
 namespace Page {
 namespace {
