@@ -21,13 +21,9 @@
 #include "ui/imgui_core.h"
 #include "ui/imgui_layer.h"
 #include "ui/imgui_std.h"
-#include "ui/settings.h"
 #include "ui/translation.h"
 #include "input/input_handler.h"
 #include "main/host.h"
-#include "patches/extras.h"
-#include "present/fps_overlay.h"
-#include "present/presenter.h"
 #include "present/window.h"
 
 namespace Gow3::ControlsUi {
@@ -125,16 +121,6 @@ const std::vector<KeyInput>& KeyInputs() {
     return keys;
 }
 
-using Settings::Setting;
-using Settings::SettingInfo;
-using Settings::Values;
-using Settings::ExtraItem;
-using Settings::ExtraOf;
-using Settings::kSliderStep;
-using Settings::Stepped;
-using Settings::Cycled;
-using Settings::ToggleFpsCounter;
-
 std::string Upper(std::string_view text) {
     std::string upper(text);
     for (char& c : upper) c = char(std::toupper(static_cast<unsigned char>(c)));
@@ -196,64 +182,31 @@ bool AnyInputHeld() {
     return AnyPadButtonHeld();
 }
 
-enum class Act { None, Close, PrevTab, NextTab, Reassign, Reset, Toggle, Adjust, ResetCheats, Compile, Import, ResetSettings };
+// The options themselves live in the game's own PC Settings page (ui/settings.h); this screen keeps what that list cannot
+// hold: the control bindings and the tools.
+enum class Act { None, Close, PrevTab, NextTab, Reassign, Reset, Compile, Import, ResetSettings };
 struct Tool { const char* name; const char* text; const char* button; Act action; };
-enum ToolId : u32 { CompileTool, ImportTool, ResetTool };
+enum ToolId : u8 { CompileTool, ImportTool, ResetTool };
 constexpr Tool tools[]{
     {"Compile shaders", "Forces shader precompilation on the next restart to prevent stutters.", "Schedule compilation", Act::Compile},
     {"Import saves", "Import saves from SpartanPort or shadPS4 to continue playing here.", "Choose source", Act::Import},
     {"Reset settings", "Resets ReVulkan settings. Saves are preserved.", "Reset to defaults", Act::ResetSettings},
 };
 
-// A row of a tab: `id` is a Setting, an Extras::Toggle (Count: vibration) or a ToolId, by kind. A new section name starts a
-// heading.
-enum class Kind { Setting, Extra, Tool, FpsCounter, Sharpness };
-struct Item { const char* section; Kind kind; u32 id; };
-constexpr Item Option(const char* section, Setting setting) { return {section, Kind::Setting, u32(setting)}; }
-constexpr Item Extra(const char* section, Extras::Toggle toggle) { return {section, Kind::Extra, u32(toggle)}; }
-constexpr Item Run(const char* section, ToolId tool) { return {section, Kind::Tool, tool}; }
-constexpr Item FpsCounterRow(const char* section) { return {section, Kind::FpsCounter, 0}; }
-constexpr Item SharpnessRow(const char* section) { return {section, Kind::Sharpness, 0}; }
+constexpr ToolId save_items[]{ImportTool};
+constexpr ToolId tool_items[]{CompileTool, ResetTool};
 
-using Extras::Toggle;
-constexpr Item graphics_items[]{
-    Option("Graphics", Setting::Msaa), Option("Graphics", Setting::Filtering), Option("Graphics", Setting::PostEffects),
-    Option("Graphics", Setting::Scaler), Option("Graphics", Setting::Shadows), SharpnessRow("Graphics"),
-    Extra("Visual", Toggle::RemoveMotionBlur), Extra("Visual", Toggle::RemoveDofSpartan),
-};
-constexpr Item display_items[]{
-    Option("Display", Setting::Resolution), Option("Display", Setting::Fps), Option("Display", Setting::DisplayMode),
-    Option("Display", Setting::Vrr), Option("Display", Setting::Vsync), Option("Display", Setting::Reflex),
-};
-constexpr Item control_items[]{Extra("Controller", Toggle::Count), Option("Controller", Setting::ButtonIcons)};
-constexpr Item extra_items[]{
-    Extra("Cheats", Toggle::InfiniteHealth), Extra("Cheats", Toggle::InfiniteMagic), Extra("Cheats", Toggle::InfiniteItem),
-    Extra("Cheats", Toggle::InfiniteRage), Extra("Cheats", Toggle::MaxRedOrbs), Extra("Cheats", Toggle::InfiniteDoubleJumps),
-    Extra("Cheats", Toggle::UnlockChaos), Extra("Cheats", Toggle::AutoQte),
-    Option("Other", Setting::SkipIntro), Option("Other", Setting::SkipVideos), Option("Other", Setting::Cinematics4K),
-};
-constexpr Item save_items[]{Run(nullptr, ImportTool)};
-constexpr Item diagnostic_items[]{
-    FpsCounterRow("Display"),
-    Option("Other", Setting::Mechanism), Option("Other", Setting::Recompilation), Option("Other", Setting::LazyAot),
-    Run("Tools", CompileTool), Run("Tools", ResetTool),
-};
-
-// `bindings`: the controls' rows come before the items.
-struct Page { const char* name; std::span<const Item> items; bool bindings{}; };
+// `bindings`: the page lists the controls instead of tools.
+struct Page { const char* name; std::span<const ToolId> items; bool bindings{}; };
 constexpr Page pages[]{
-    {"Graphics", graphics_items},
-    {"Display", display_items},
-    {"Controls", control_items, true},
-    {"Extras / Patches", extra_items},
+    {"Controls", {}, true},
     {"Saves", save_items},
-    {"Diagnostics", diagnostic_items},
+    {"Tools", tool_items},
 };
 constexpr int tab_count = int(std::size(pages));
 
 class Screen final : public ImGui::Layer {
 public:
-    void Configure(const Config& config) { boot_config = config; }
     bool Open() {
         if (shown.exchange(true)) return false;
         ImGui::Core::AcquireGamepadInputCapture(); // the game does not see the pad while this is up
@@ -265,56 +218,33 @@ public:
 
 private:
     struct Layout { float cqw, pad_x, right_edge, pad_y, grid_top, grid_h, left_w, right_x, right_w, footer_y; };
-    struct Hint { UI::PS4Symbol symbol; const char* label; Act act; bool dpad_horiz = false; };
+    struct Hint { UI::PS4Symbol symbol; const char* label; Act act; };
 
     void Start();
     int BindingRows() const { return pages[tab].bindings ? action_count : 0; }
     int Rows() const { return BindingRows() + int(pages[tab].items.size()); }
-    // The focused item; nullptr on a control binding.
-    const Item* Focused() const {
+    // The focused tool; nullptr on a control binding.
+    const Tool* Focused() const {
         const int row = focus[tab] - BindingRows();
-        return row < 0 || pages[tab].items.empty() ? nullptr : &pages[tab].items[std::min(row, int(pages[tab].items.size()) - 1)];
+        return row < 0 || pages[tab].items.empty() ? nullptr : &tools[pages[tab].items[std::min(row, int(pages[tab].items.size()) - 1)]];
     }
     void MoveKeyboardFocus();
     void DrawHeader(const Layout& L, ImDrawList* list, ImFont* font);
     Act DrawPage(const Layout& L, ImDrawList* list, ImFont* font);
     void DrawControlsPane(const Layout& L, ImDrawList* list, ImFont* font);
-    void DrawSettingPane(const Layout& L, ImDrawList* list, ImFont* font, Setting setting);
-    void DrawFpsPane(const Layout& L, ImDrawList* list, ImFont* font);
-    void DrawSharpnessPane(const Layout& L, ImDrawList* list, ImFont* font);
-    void DrawExtraPane(const Layout& L, ImDrawList* list, ImFont* font, const ExtraItem& entry);
     Act DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const Tool& tool);
     void BeginList(const char* id, const Layout& L);
     void EndList();
     float BeginRow(int id, float height, ImRect& bb);
-    void Heading(const char* text, ImFont* font, bool spaced, const char* badge = nullptr);
     void ControlRow(int index, ImFont* font);
-    void ItemRow(int row, const Item& item, ImFont* font);
-    void SettingRow(int row, Setting setting, ImFont* font);
-    void FpsRow(int row, ImFont* font);
-    void SharpnessSliderRow(int row, ImFont* font);
-    // The value a click or drag on a slider's arrows or track asks for, or `value`.
-    u32 SliderValue(int row, const UI::SliderHits& hits, u32 value);
-    void ExtraRow(int row, const ExtraItem& item, ImFont* font);
-    void DrawCard(ImFont* font, const ImRect& bb, float right, float t, const std::string& name, bool disabled = false);
+    void ToolRow(int row, const Tool& tool, ImFont* font);
+    void DrawCard(ImFont* font, const ImRect& bb, float right, float t, const std::string& name);
     float DrawPaneTitle(const Layout& L, ImDrawList* list, ImFont* font, const char* title);
     Act DrawFooter(const Layout& L, ImDrawList* list, ImFont* font);
     void Bind(int index, std::string_view token);
     void BindKey(int index, const std::string& token);
     void Reset(int index);
-    bool ToolAvailable(Act action) const;
-    u32 Value(Setting setting) const { return values[size_t(setting)]; }
-    const char* Locked(Setting setting) const; // why the option cannot change now, or nullptr
-    void Step(Setting setting, int direction);
-    void SetExtra(const ExtraItem& item, bool on);
-    void StepVibration(bool up);
-    void SetVibration(u32 percent);
-    void SetSharpness(u32 percent);
-    void Adjust(const Item& item, bool right);
-    void Activate(const Item& item);
-    void ResetCheats();
-    Config Selected() const;
-    void SaveLive(); // the options that apply at once
+    bool ToolAvailable(Act action) const { return action != Act::Compile || !compile_scheduled; }
 
     // Where a row puts its card, arrow and the two input boxes (gamepad, then keyboard), from the row's right edge.
     struct Columns { float card_right, pad_min, pad_max, key_min, key_max, glyph_h; };
@@ -328,29 +258,23 @@ private:
     }
 
     std::atomic<bool> shown{}, restart{};
-    bool from_title{};   // set before publishing the layer; the boot options change only from the title menu
-    Config boot_config;  // set once, before the game runs
     // Only the drawing thread from here on.
-    bool closing{}, armed{}, first{}, pin{}, swallow{}, extras_dirty{}, sharpness_dirty{}, dragging_slider{}; // swallow: the input that ended a capture is still held
+    bool closing{}, armed{}, first{}, pin{}, swallow{}; // swallow: the input that ended a capture is still held
     bool compile_scheduled{};
-    bool box_click{}; // a press on a row's control, handled at once: its release must not activate the row as well
     Act tool_error{Act::None};
     int tab{}, focus[tab_count]{}, scroll_to{-1}, activated{-1}, capturing{-1};
     float S{1.0f};
     ImRect tab_rects[tab_count]{};
-    Values values{}, boot_values{};
     std::string bound[action_count];            // the controller input of each action; empty is the default
     std::vector<std::string> keys[action_count]; // its keyboard keys, in the order of the config
 };
 Screen screen;
 
 void Screen::Start() {
-    closing = false, armed = false, first = true, pin = true, swallow = false, extras_dirty = false, sharpness_dirty = false;
-    dragging_slider = false, box_click = false;
+    closing = false, armed = false, first = true, pin = true, swallow = false;
     tab = 0, scroll_to = -1, activated = -1, capturing = -1;
     std::ranges::fill(focus, 0);
     tool_error = Act::None;
-    values = boot_values = Settings::ValuesOf(boot_config);
     for (int i = 0; i < action_count; ++i) {
         bound[i] = Input::ControllerBinding(actions[i].output);
         keys[i] = Input::KeyboardBindings(actions[i].output);
@@ -390,91 +314,8 @@ void Screen::Reset(int index) {
     Input::SetKeyboardBindings(actions[index].output, keys[index]);
 }
 
-const char* Screen::Locked(Setting setting) const { return Settings::Locked(setting, values, from_title); }
-
-void Screen::Step(Setting setting, int direction) {
-    if (!Locked(setting)) Settings::Step(setting, direction > 0, values);
-}
-
-void Screen::SetExtra(const ExtraItem& item, bool on) {
-    if (!Extras::Available(item.toggle) || Extras::Enabled(item.toggle) == on) return;
-    Extras::SetEnabled(item.toggle, on);
-    extras_dirty = true;
-}
-
-void Screen::SetVibration(u32 percent) {
-    if (percent == Extras::Vibration()) return;
-    Extras::SetVibration(percent);
-    extras_dirty = true;
-}
-
-void Screen::SetSharpness(u32 percent) {
-    if (percent == Presenter::Sharpness()) return;
-    Presenter::SetSharpness(percent);
-    sharpness_dirty = true;
-}
-
-void Screen::StepVibration(bool up) { SetVibration(Stepped(Extras::Vibration(), up)); }
-
-void Screen::Adjust(const Item& item, bool right) {
-    if (item.kind == Kind::Sharpness) {
-        SetSharpness(Stepped(Presenter::Sharpness(), right));
-    } else if (item.kind == Kind::FpsCounter) {
-        if (FpsOverlay::Shown() != right) ToggleFpsCounter();
-    } else if (item.kind == Kind::Setting) {
-        Step(Setting(item.id), right ? 1 : -1);
-    } else if (item.kind == Kind::Extra) {
-        const ExtraItem& extra = ExtraOf(item.id);
-        if (extra.slider) StepVibration(right);
-        else SetExtra(extra, right);
-    }
-}
-
-void Screen::Activate(const Item& item) {
-    if (item.kind == Kind::Sharpness) {
-        SetSharpness(Cycled(Presenter::Sharpness()));
-    } else if (item.kind == Kind::FpsCounter) {
-        ToggleFpsCounter();
-    } else if (item.kind == Kind::Setting) {
-        Step(Setting(item.id), 1);
-    } else if (item.kind == Kind::Extra) {
-        const ExtraItem& extra = ExtraOf(item.id);
-        if (!extra.slider) return SetExtra(extra, !Extras::Enabled(extra.toggle));
-        SetVibration(Cycled(Extras::Vibration()));
-    }
-}
-
-void Screen::ResetCheats() {
-    for (const Item& item : pages[tab].items) {
-        if (item.kind != Kind::Extra) continue;
-        const ExtraItem& extra = ExtraOf(item.id);
-        if (extra.slider) SetVibration(Config{}.vibration);
-        else SetExtra(extra, false);
-    }
-}
-
-Config Screen::Selected() const {
-    Config config = boot_config;
-    Settings::Apply(values, config);
-    Extras::WriteToConfig(config);
-    config.rcas_sharpness = Presenter::Sharpness();
-    return config;
-}
-
-void Screen::SaveLive() {
-    if (extras_dirty) Extras::Save();
-    if (sharpness_dirty) {
-        try {
-            SaveConfigValue(PortDirectory() / PortDir::Settings / "config.cfg", "rcas_sharpness", std::to_string(Presenter::Sharpness()));
-        } catch (const std::exception& error) {
-            Log(fmt::format("Cannot save the sharpening: {}", error.what()));
-        }
-    }
-    extras_dirty = sharpness_dirty = false;
-}
-
 void Screen::MoveKeyboardFocus() {
-    if (!armed || capturing >= 0 || swallow || dragging_slider) return;
+    if (!armed || capturing >= 0 || swallow) return;
     const ImGuiIO& io = GetIO();
     if (io.KeyCtrl || io.KeyAlt || io.KeySuper || !IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) return;
     const bool up = IsKeyPressed(ImGuiKey_UpArrow, true) || IsKeyPressed(ImGuiKey_W, true);
@@ -502,10 +343,6 @@ void Screen::BeginList(const char* id, const Layout& L) {
         SetItemCurrentNavFocus(GetID(focus[tab]));
         if (pin) scroll_to = focus[tab];
         pin = false;
-    } else if (const Item* item = Focused(); item && item->kind != Kind::Tool &&
-               (IsKeyDown(ImGuiKey_LeftArrow) || IsKeyDown(ImGuiKey_RightArrow) ||
-                IsKeyDown(ImGuiKey_GamepadDpadLeft) || IsKeyDown(ImGuiKey_GamepadDpadRight))) {
-        NavMoveRequestCancel();
     }
 }
 
@@ -529,7 +366,7 @@ float Screen::BeginRow(int id, float height, ImRect& bb) {
     if (!ItemAdd(bb, item)) return -1.0f;
 
     bool hovered = false, held = false;
-    const bool pressed = ButtonBehavior(bb, item, &hovered, &held), free = capturing < 0 && !swallow && !dragging_slider, nav_here = ctx.NavId == item;
+    const bool pressed = ButtonBehavior(bb, item, &hovered, &held), free = capturing < 0 && !swallow, nav_here = ctx.NavId == item;
     // The pointer takes the focus only when it moves, and the gamepad's focus follows it, so neither fights the other.
     if (free && hovered && (ctx.IO.MouseDelta.x != 0.0f || ctx.IO.MouseDelta.y != 0.0f)) {
         if (!nav_here) SetFocusID(item, &window);
@@ -548,23 +385,8 @@ float Screen::BeginRow(int id, float height, ImRect& bb) {
     return amount;
 }
 
-// The title of a group of rows, outside their cards; every group after the first has room above to set it apart.
-void Screen::Heading(const char* text, ImFont* font, bool spaced, const char* badge) {
-    const ImVec2 pos = GetCurrentWindow()->DC.CursorPos;
-    const float width = GetContentRegionAvail().x - 16.0f * S, size = 19.0f * S, top = spaced ? 41.0f * S : 10.0f * S;
-    ItemSize(ImVec2{width, top + size * 1.25f + 1.0f * S});
-    auto* draw = GetWindowDrawList();
-    draw->AddText(font, size, {pos.x + 8.0f * S, pos.y + top}, Theme::GoldBronze, text);
-    if (badge && *badge) {
-        const float badge_size = 14.0f * S;
-        const ImVec2 ext = font->CalcTextSizeA(badge_size, FLT_MAX, 0.0f, badge);
-        draw->AddText(font, badge_size, {pos.x + width - 8.0f * S - ext.x, pos.y + top + size * 1.25f - ext.y - 2.0f * S},
-                      Theme::GoldMuted, badge);
-    }
-}
-
 // A row's card, which the focus t grows, from the row's left to `right`, with the name centered in it.
-void Screen::DrawCard(ImFont* font, const ImRect& bb, float right, float t, const std::string& name, bool disabled) {
+void Screen::DrawCard(ImFont* font, const ImRect& bb, float right, float t, const std::string& name) {
     const float rest = 1.0f - t;
     const ImVec2 min{bb.Min.x + rest * 8.0f * S, bb.Min.y + (6.0f - 4.0f * t) * S};
     const ImVec2 max{right - rest * 8.0f * S, min.y + (kCard + 8.0f * t) * S};
@@ -579,9 +401,7 @@ void Screen::DrawCard(ImFont* font, const ImRect& bb, float right, float t, cons
     }
     const ImVec2 at{(min.x + max.x - extent.x) * 0.5f, (min.y + max.y - extent.y) * 0.5f};
     if (t > 0.0f) draw->AddText(font, size, at + ImVec2{1.0f, 1.0f}, Fade(IM_COL32(0, 0, 0, 200), t), name.c_str());
-    const ImU32 base_col = disabled ? IM_COL32(109, 101, 90, 255) : RestText;
-    const ImVec4 focus_col = disabled ? ColorConvertU32ToFloat4(IM_COL32(158, 148, 134, 255)) : ImVec4{1, 1, 1, 1};
-    draw->AddText(font, size, at, ColorConvertFloat4ToU32(ImLerp(ColorConvertU32ToFloat4(base_col), focus_col, t)), name.c_str());
+    draw->AddText(font, size, at, ColorConvertFloat4ToU32(ImLerp(ColorConvertU32ToFloat4(RestText), ImVec4{1, 1, 1, 1}, t)), name.c_str());
 }
 
 // The pane at the right: its title over a gold line; returns where its text starts.
@@ -649,129 +469,6 @@ void Screen::ControlRow(int index, ImFont* font) {
     }
 }
 
-void Screen::ItemRow(int row, const Item& item, ImFont* font) {
-    if (item.kind == Kind::Setting) return SettingRow(row, Setting(item.id), font);
-    if (item.kind == Kind::Extra) return ExtraRow(row, ExtraOf(item.id), font);
-    if (item.kind == Kind::FpsCounter) return FpsRow(row, font);
-    if (item.kind == Kind::Sharpness) return SharpnessSliderRow(row, font);
-    ImRect bb;
-    const float t = BeginRow(row, (kCard + 12.0f) * S, bb);
-    if (t >= 0.0f) DrawCard(font, bb, bb.Max.x, t, Tr(tools[item.id].name));
-}
-
-void Screen::SettingRow(int row, Setting setting, ImFont* font) {
-    const float base = kCard * S;
-    ImRect bb;
-    const float t = BeginRow(row, base + 12.0f * S, bb);
-    if (t < 0.0f) return;
-    auto* draw = GetWindowDrawList();
-    const SettingInfo& info = Settings::settings[size_t(setting)];
-    const bool available = !Locked(setting);
-    const ImVec2 box_min{bb.Max.x - 270.0f * S, bb.Min.y + 6.0f * S}, box_max{bb.Max.x, bb.Min.y + 6.0f * S + base};
-    DrawCard(font, bb, box_min.x - 22.0f * S, t, Tr(info.name), !available);
-    draw->AddRectFilled(box_min, box_max, IM_COL32(18, 5, 5, 255), 3.0f * S);
-    draw->AddRect(box_min, box_max, Fade(Theme::GoldBronze, available ? (0.35f + 0.40f * t) : 0.18f), 3.0f * S, 0, 1.2f);
-    const UI::SelectorHits hits = UI::DrawSelector(draw, box_min, box_max, S, t, Tr(info.values[Value(setting)]), false, available, font);
-    if (!armed || !available || !IsMouseClicked(ImGuiMouseButton_Left)) return;
-    const bool left = ImRect{hits.left_min, hits.left_max}.Contains(GetIO().MousePos);
-    if (!left && !ImRect{box_min, box_max}.Contains(GetIO().MousePos)) return;
-    focus[tab] = row;
-    box_click = true;
-    Step(setting, left ? -1 : 1);
-}
-
-void Screen::FpsRow(int row, ImFont* font) {
-    const float base = kCard * S;
-    ImRect bb;
-    const float t = BeginRow(row, base + 12.0f * S, bb);
-    if (t < 0.0f) return;
-    auto* draw = GetWindowDrawList();
-    const ImVec2 box_min{bb.Max.x - 214.0f * S, bb.Min.y + 6.0f * S}, box_max{bb.Max.x, bb.Min.y + 6.0f * S + base};
-    DrawCard(font, bb, box_min.x - 22.0f * S, t, Tr("FPS Counter"));
-    draw->AddRectFilled(box_min, box_max, IM_COL32(18, 5, 5, 255), 3.0f * S);
-    draw->AddRect(box_min, box_max, Fade(Theme::GoldBronze, 0.35f + 0.40f * t), 3.0f * S, 0, 1.2f);
-    UI::DrawToggleSelector(draw, box_min, box_max, S, t, FpsOverlay::Shown(), true, font);
-    if (armed && IsMouseClicked(ImGuiMouseButton_Left) && ImRect{box_min, box_max}.Contains(GetIO().MousePos)) {
-        focus[tab] = row;
-        box_click = true;
-        ToggleFpsCounter();
-    }
-}
-
-u32 Screen::SliderValue(int row, const UI::SliderHits& hits, u32 value) {
-    if (!armed) return value;
-    const ImVec2 mouse = GetIO().MousePos;
-    if (IsMouseClicked(ImGuiMouseButton_Left)) {
-        const bool left = ImRect{hits.left_min, hits.left_max}.Contains(mouse), right = ImRect{hits.right_min, hits.right_max}.Contains(mouse);
-        const bool track = ImRect{{hits.track_min.x - 6.0f * S, hits.track_min.y}, {hits.track_max.x + 6.0f * S, hits.track_max.y}}.Contains(mouse);
-        if (!left && !right && !track) return value;
-        focus[tab] = row;
-        box_click = true;
-        if (left || right) return Stepped(value, right);
-        dragging_slider = true;
-    }
-    if (!dragging_slider || focus[tab] != row || !IsMouseDown(ImGuiMouseButton_Left)) return value;
-    NavMoveRequestCancel();
-    const float norm = std::clamp((mouse.x - hits.track_min.x) / std::max(1.0f, hits.track_max.x - hits.track_min.x), 0.0f, 1.0f);
-    return u32(std::lround(norm * 100.0f / kSliderStep)) * kSliderStep;
-}
-
-void Screen::SharpnessSliderRow(int row, ImFont* font) {
-    const float base = kCard * S;
-    ImRect bb;
-    const float t = BeginRow(row, base + 12.0f * S, bb);
-    if (t < 0.0f) return;
-    auto* draw = GetWindowDrawList();
-    const ImVec2 box_min{bb.Max.x - 214.0f * S, bb.Min.y + 6.0f * S}, box_max{bb.Max.x, bb.Min.y + 6.0f * S + base};
-    DrawCard(font, bb, box_min.x - 22.0f * S, t, Tr("RCAS Sharpening"));
-    draw->AddRectFilled(box_min, box_max, IM_COL32(18, 5, 5, 255), 3.0f * S);
-    draw->AddRect(box_min, box_max, Fade(Theme::GoldBronze, 0.35f + 0.40f * t), 3.0f * S, 0, 1.2f);
-    const UI::SliderHits hits = UI::DrawDiamondSlider(draw, box_min, box_max, S, t, Presenter::Sharpness(), font);
-    SetSharpness(SliderValue(row, hits, Presenter::Sharpness()));
-}
-
-void Screen::ExtraRow(int row, const ExtraItem& item, ImFont* font) {
-    const float base = kCard * S;
-    ImRect bb;
-    const float t = BeginRow(row, base + 12.0f * S, bb);
-    if (t < 0.0f) return;
-    auto* draw = GetWindowDrawList();
-    const bool avail = item.slider || Extras::Available(item.toggle);
-
-    const float box_w = 214.0f * S;
-    const float top = bb.Min.y + 6.0f * S;
-    const ImVec2 box_min{bb.Max.x - box_w, top};
-    const ImVec2 box_max{bb.Max.x, top + base};
-    const float card_right = box_min.x - 22.0f * S;
-
-    std::string label = Tr(item.name);
-    if (!avail) label += fmt::format(" ({})", Tr("Unavailable"));
-    DrawCard(font, bb, card_right, t, label, !avail);
-
-    draw->AddRectFilled(box_min, box_max, IM_COL32(18, 5, 5, 255), 3.0f * S);
-    draw->AddRect(box_min, box_max, Fade(Theme::GoldBronze, avail ? (0.35f + 0.40f * t) : 0.18f), 3.0f * S, 0, 1.2f);
-
-    if (item.slider) {
-        const UI::SliderHits hits = UI::DrawDiamondSlider(draw, box_min, box_max, S, t, Extras::Vibration(), font);
-        SetVibration(SliderValue(row, hits, Extras::Vibration()));
-        return;
-    }
-
-    const ImVec2 mouse = GetIO().MousePos;
-    const bool clicked = armed && IsMouseClicked(ImGuiMouseButton_Left);
-    const auto in_rect = [&](ImVec2 rmin, ImVec2 rmax) {
-        return mouse.x >= rmin.x && mouse.x <= rmax.x && mouse.y >= rmin.y && mouse.y <= rmax.y;
-    };
-
-    const bool on = avail && Extras::Enabled(item.toggle);
-    UI::DrawToggleSelector(draw, box_min, box_max, S, t, on, avail, font);
-    if (clicked && avail && in_rect(box_min, box_max)) {
-        focus[tab] = row;
-        box_click = true;
-        SetExtra(item, !on);
-    }
-}
-
 Act Screen::DrawPage(const Layout& L, ImDrawList* list, ImFont* font) {
     const Page& page = pages[tab];
     PushID(tab); // each tab keeps its own scroll position
@@ -793,33 +490,22 @@ Act Screen::DrawPage(const Layout& L, ImDrawList* list, ImFont* font) {
         }
         for (int i = 0; i < action_count; ++i) ControlRow(i, font);
     }
-    const char* section = nullptr;
-    for (int i = 0; i < int(page.items.size()); ++i) {
-        const Item& item = page.items[i];
-        if (item.section && (!section || std::strcmp(section, item.section))) {
-            int active = 0;
-            for (const Item& other : page.items) {
-                if (other.kind != Kind::Extra || std::strcmp(other.section, item.section)) continue;
-                const ExtraItem& extra = ExtraOf(other.id);
-                active += !extra.slider && Extras::Available(extra.toggle) && Extras::Enabled(extra.toggle);
-            }
-            const std::string badge = active > 0 ? fmt::format(fmt::runtime(Tr("Active: {}")), active) : std::string{};
-            Heading(Tr(item.section), font, section != nullptr || page.bindings, badge.empty() ? nullptr : badge.c_str());
-            section = item.section;
-        }
-        ItemRow(BindingRows() + i, item, font);
-    }
+    for (int i = 0; i < int(page.items.size()); ++i) ToolRow(BindingRows() + i, tools[page.items[i]], font);
     EndList();
     PopID();
 
-    const Item* item = Focused();
-    if (!item) DrawControlsPane(L, list, font);
-    else if (item->kind == Kind::Setting) DrawSettingPane(L, list, font, Setting(item->id));
-    else if (item->kind == Kind::Extra) DrawExtraPane(L, list, font, ExtraOf(item->id));
-    else if (item->kind == Kind::FpsCounter) DrawFpsPane(L, list, font);
-    else if (item->kind == Kind::Sharpness) DrawSharpnessPane(L, list, font);
-    else return DrawToolPane(L, list, font, tools[item->id]);
-    return Act::None;
+    const Tool* tool = Focused();
+    if (!tool) {
+        DrawControlsPane(L, list, font);
+        return Act::None;
+    }
+    return DrawToolPane(L, list, font, *tool);
+}
+
+void Screen::ToolRow(int row, const Tool& tool, ImFont* font) {
+    ImRect bb;
+    const float t = BeginRow(row, (kCard + 12.0f) * S, bb);
+    if (t >= 0.0f) DrawCard(font, bb, bb.Max.x, t, Tr(tool.name));
 }
 
 void Screen::DrawControlsPane(const Layout& L, ImDrawList* list, ImFont* font) {
@@ -832,80 +518,6 @@ void Screen::DrawControlsPane(const Layout& L, ImDrawList* list, ImFont* font) {
                  Tr("Evade: press it while moving to roll that way, like a flick of the right stick. With no direction held, Kratos rolls back."));
     WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextMuted,
              Tr("Shortcuts: F10 shows the frame rate, F11 switches full screen, F8 reloads the controls and Ctrl + Shift + End quits."));
-}
-
-void Screen::DrawSettingPane(const Layout& L, ImDrawList* list, ImFont* font, Setting setting) {
-    const SettingInfo& info = Settings::settings[size_t(setting)];
-    const float body = std::max(17.0f, 1.24f * L.cqw);
-    auto* text_font = UI::g_font_body ? UI::g_font_body : font;
-    float y = DrawPaneTitle(L, list, font, Tr(info.name));
-    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted, Tr(info.text)) + body * 0.6f;
-    const char* reason = Locked(setting);
-    WrapText(list, text_font, body, {L.right_x, y}, L.right_w, reason ? Theme::GoldMuted : Theme::TextMuted,
-             Tr(reason ? reason : "Settings are applied automatically when you leave the menu, and the game restarts."));
-}
-
-void Screen::DrawFpsPane(const Layout& L, ImDrawList* list, ImFont* font) {
-    const float body = std::max(17.0f, 1.24f * L.cqw);
-    auto* text_font = UI::g_font_body ? UI::g_font_body : font;
-    float y = DrawPaneTitle(L, list, font, Tr("FPS Counter"));
-    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted,
-                 Tr("Shows the game's frame rate and frame times in the window's top-left corner."));
-    WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextMuted,
-             Tr("Shortcuts: F10 shows the frame rate, F11 switches full screen, F8 reloads the controls and Ctrl + Shift + End quits."));
-}
-
-void Screen::DrawSharpnessPane(const Layout& L, ImDrawList* list, ImFont* font) {
-    const float body = std::max(17.0f, 1.24f * L.cqw);
-    auto* text_font = UI::g_font_body ? UI::g_font_body : font;
-    const float y = DrawPaneTitle(L, list, font, Tr("RCAS Sharpening"));
-    WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted,
-             Tr("AMD FidelityFX RCAS sharpens the image after any upscaling, at once. 0% turns it off and uses no extra video memory."));
-}
-
-void Screen::DrawExtraPane(const Layout& L, ImDrawList* list, ImFont* font, const ExtraItem& entry) {
-    float y = DrawPaneTitle(L, list, font, Tr(entry.name));
-    const float body = std::max(17.0f, 1.24f * L.cqw);
-    auto* text_font = UI::g_font_body ? UI::g_font_body : font;
-    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted, Tr(entry.p1));
-    if (entry.p2) {
-        y = WrapText(list, text_font, body, {L.right_x, y + body * 0.55f}, L.right_w, Theme::TextMuted, Tr(entry.p2));
-    }
-    if (entry.meta_key && entry.meta_val) {
-        y += body * 0.55f;
-        const float key_size = std::max(12.0f, 0.8f * L.cqw);
-        const float val_size = std::max(14.0f, 1.05f * L.cqw);
-        const float row_pad = std::max(6.0f, 0.46f * L.cqw);
-        const ImU32 sep_col = IM_COL32(201, 158, 75, 31);
-        list->AddLine({L.right_x, y}, {L.right_x + L.right_w, y}, sep_col, 1.0f);
-        y += row_pad;
-        list->AddText(font, key_size, {L.right_x, y + (val_size * 1.2f - key_size) * 0.5f}, Theme::GoldBronze, Tr(entry.meta_key));
-        const float val_x = L.right_x + 9.6f * L.cqw;
-        const float val_end = WrapText(list, text_font, val_size, {val_x, y}, std::max(60.0f, L.right_w - 9.6f * L.cqw),
-                                       IM_COL32(207, 196, 176, 255), entry.meta_val);
-        y = std::max(y + key_size * 1.4f, val_end - val_size * 0.25f) + row_pad;
-        list->AddLine({L.right_x, y}, {L.right_x + L.right_w, y}, sep_col, 1.0f);
-    }
-    if (entry.note) {
-        y += body * 0.65f;
-        const float label_size = std::max(12.0f, 0.8f * L.cqw);
-        const float note_size = std::max(15.0f, 1.1f * L.cqw);
-        const float indent = 0.9f * L.cqw;
-        const float note_top = y;
-        list->AddText(font, label_size, {L.right_x + indent, y}, Theme::GoldBronze, Tr("Note"));
-        y += label_size * 1.35f;
-        y = WrapText(list, text_font, note_size, {L.right_x + indent, y}, std::max(60.0f, L.right_w - indent),
-                     IM_COL32(180, 168, 146, 255), Tr(entry.note));
-        list->AddLine({L.right_x, note_top}, {L.right_x, y - note_size * 0.35f}, Fade(Theme::GoldBronze, 0.55f),
-                      std::max(1.8f, 0.12f * L.cqw));
-    }
-    y += body * 0.6f;
-    WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted,
-             Tr("Cheats and patches apply as soon as you change them, and stay as you left them for the next launch."));
-}
-
-bool Screen::ToolAvailable(Act action) const {
-    return (action != Act::Import || from_title) && (action != Act::Compile || !compile_scheduled);
 }
 
 Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const Tool& tool) {
@@ -935,8 +547,7 @@ Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const 
     list->AddText(font, size, {button.Min.x + padding, button.Min.y + (height - size) * 0.5f},
                   available ? Theme::GoldLight : Theme::TextMuted, label);
 
-    const char* note = tool.action == Act::Import && !available ? "Available from the title menu." :
-                       tool_error == tool.action ? "Could not complete the action. Try again." : nullptr;
+    const char* note = tool_error == tool.action ? "Could not complete the action. Try again." : nullptr;
     if (note) WrapText(list, text_font, body, {L.right_x, button.Max.y + gap}, L.right_w, Theme::TextMuted, Tr(note));
     return pressed && armed ? tool.action : Act::None;
 }
@@ -1006,20 +617,9 @@ Act Screen::DrawFooter(const Layout& L, ImDrawList* list, ImFont* font) {
     }
     Hint hints[3];
     int count = 0;
-    const Item* item = Focused();
-    if (!item) {
+    if (!Focused()) {
         hints[count++] = {UI::PS4Symbol::Cross, Tr("Reassign"), Act::Reassign};
         hints[count++] = {UI::PS4Symbol::Triangle, Tr("Reset to defaults"), Act::Reset};
-    } else if (item->kind == Kind::Setting) {
-        if (!Locked(Setting(item->id))) hints[count++] = {UI::PS4Symbol::Cross, Tr("Adjust"), Act::Adjust, true};
-    } else if (item->kind == Kind::Sharpness) {
-        hints[count++] = {UI::PS4Symbol::Cross, Tr("Adjust"), Act::Adjust, true};
-    } else if (item->kind == Kind::FpsCounter) {
-        hints[count++] = {UI::PS4Symbol::Cross, Tr("Toggle"), Act::Toggle};
-    } else if (item->kind == Kind::Extra) {
-        if (ExtraOf(item->id).slider) hints[count++] = {UI::PS4Symbol::Cross, Tr("Adjust"), Act::Adjust, true};
-        else hints[count++] = {UI::PS4Symbol::Cross, Tr("Toggle"), Act::Toggle};
-        hints[count++] = {UI::PS4Symbol::Triangle, Tr("Reset all"), Act::ResetCheats};
     }
     hints[count++] = {UI::PS4Symbol::Circle, Tr("Back"), Act::Close};
 
@@ -1029,12 +629,8 @@ Act Screen::DrawFooter(const Layout& L, ImDrawList* list, ImFont* font) {
         const float height = radius * 1.7f;
         UI::DrawKeyCap(list, {L.pad_x + UI::KeyCapWidth(keys, height, font) * 0.5f, L.footer_y}, height, keys, font);
     }
-    const auto glyph_w = [&](const Hint& h) {
-        if (h.dpad_horiz) return pad ? radius * 2.0f : UI::KeyCapWidth("← / →", radius * 1.7f, font);
-        return UI::HintGlyphWidth(h.symbol, radius, font);
-    };
     const auto hint_w = [&](const Hint& h) {
-        return glyph_w(h) + (h.label && *h.label ? size * 0.55f + font->CalcTextSizeA(size, FLT_MAX, 0.0f, h.label).x : 0.0f);
+        return UI::HintGlyphWidth(h.symbol, radius, font) + (h.label && *h.label ? size * 0.55f + font->CalcTextSizeA(size, FLT_MAX, 0.0f, h.label).x : 0.0f);
     };
 
     ImRect rects[3];
@@ -1042,14 +638,7 @@ Act Screen::DrawFooter(const Layout& L, ImDrawList* list, ImFont* font) {
     for (int i = count - 1; i >= 0; --i) {
         const Hint& h = hints[i];
         const float left = right - hint_w(h);
-        if (!h.dpad_horiz) {
-            UI::DrawHint(list, left, L.footer_y, radius, h.symbol, h.label, font, size);
-        } else {
-            const float w = glyph_w(h);
-            if (pad) UI::DrawDpadHorizontalGlyph(list, {left + radius, L.footer_y}, radius * 2.0f);
-            else UI::DrawKeyCap(list, {left + w * 0.5f, L.footer_y}, radius * 1.7f, "← / →", font);
-            if (h.label && *h.label) list->AddText(font, size, {left + w + size * 0.55f, L.footer_y - size * 0.55f}, Theme::GoldLight, h.label);
-        }
+        UI::DrawHint(list, left, L.footer_y, radius, h.symbol, h.label, font, size);
         rects[i] = ImRect{{left, L.footer_y - radius}, {right, L.footer_y + radius}};
         right = left - size * 0.95f;
     }
@@ -1095,7 +684,6 @@ void Screen::Draw() {
     PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 0));
-    if (!IsMouseDown(ImGuiMouseButton_Left)) dragging_slider = false;
 
     Act act = Act::None;
     if (Begin("ReVulkan##Options", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus)) {
@@ -1111,7 +699,6 @@ void Screen::Draw() {
     PopStyleColor();
     PopStyleVar(2);
 
-    if (box_click) activated = -1, box_click = IsMouseDown(ImGuiMouseButton_Left);
     // The press that opened the screen must not answer it: input counts once the pad has been let go.
     if (!armed) {
         armed = !AnyPadButtonHeld() && !IsKeyDown(ImGuiKey_Enter) && !IsKeyDown(ImGuiKey_Space);
@@ -1154,68 +741,37 @@ void Screen::Draw() {
 
     if (IsMouseClicked(ImGuiMouseButton_Left)) {
         for (int i = 0; i < tab_count; ++i)
-            if (tab_rects[i].Contains(io.MousePos) && tab != i) tab = i, pin = true, dragging_slider = false;
+            if (tab_rects[i].Contains(io.MousePos) && tab != i) tab = i, pin = true;
     }
     const bool confirm = IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || IsKeyPressed(ImGuiKey_Enter, false) ||
                          IsKeyPressed(ImGuiKey_KeypadEnter, false) || IsKeyPressed(ImGuiKey_Space, false);
     const bool triangle = IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || IsKeyPressed(ImGuiKey_Insert, false);
-    const Item* item = Focused();
+    const Tool* tool = Focused();
     if (IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || IsKeyPressed(ImGuiKey_Escape, false) || IsKeyPressed(ImGuiKey_F1, false)) act = Act::Close; // no repeat: holding Escape after a cancelled capture must not close
     else if (IsKeyPressed(ImGuiKey_GamepadL1, false) || IsKeyPressed(ImGuiKey_PageUp, false)) act = Act::PrevTab;
     else if (IsKeyPressed(ImGuiKey_GamepadR1, false) || IsKeyPressed(ImGuiKey_PageDown, false)) act = Act::NextTab;
-    else if (!item) {
+    else if (!tool) {
         if (triangle) act = Act::Reset;
         else if (act == Act::None && (activated >= 0 || confirm)) act = Act::Reassign;
-    } else if (item->kind == Kind::Tool) {
-        if (act == Act::None && confirm && ToolAvailable(tools[item->id].action)) act = tools[item->id].action;
-    } else if (item->kind == Kind::Extra && triangle) {
-        act = Act::ResetCheats;
-    } else if (act == Act::None) {
-        if (IsKeyDown(ImGuiKey_LeftArrow) || IsKeyDown(ImGuiKey_RightArrow) || IsKeyDown(ImGuiKey_GamepadDpadLeft) ||
-            IsKeyDown(ImGuiKey_GamepadDpadRight)) NavMoveRequestCancel();
-        const bool repeat = item->kind == Kind::Sharpness || (item->kind == Kind::Extra && ExtraOf(item->id).slider);
-        const bool left = IsKeyPressed(ImGuiKey_LeftArrow, repeat) || IsKeyPressed(ImGuiKey_A, repeat) ||
-                          IsKeyPressed(ImGuiKey_GamepadDpadLeft, repeat);
-        const bool right = IsKeyPressed(ImGuiKey_RightArrow, repeat) || IsKeyPressed(ImGuiKey_D, repeat) ||
-                           IsKeyPressed(ImGuiKey_GamepadDpadRight, repeat);
-        if (left || right) Adjust(*item, right);
-        else if (activated >= 0 || confirm) Activate(*item);
+    } else if (act == Act::None && confirm && ToolAvailable(tool->action)) {
+        act = tool->action;
     }
     activated = -1;
 
     switch (act) {
-    case Act::Close:
-        SaveLive();
-        if (from_title && values != boot_values && !Window::RequestSettingsRestart(Selected())) Log("Cannot request settings restart");
-        closing = true;
-        break;
+    case Act::Close: closing = true; break;
     case Act::PrevTab: case Act::NextTab: {
         const int next = std::clamp(tab + (act == Act::NextTab ? 1 : -1), 0, tab_count - 1);
-        if (next != tab) tab = next, pin = true, dragging_slider = false;
+        if (next != tab) tab = next, pin = true;
         break;
     }
     case Act::Reassign: capturing = focus[tab]; break;
     case Act::Reset: Reset(focus[tab]); break;
-    case Act::Toggle: case Act::Adjust:
-        if (const Item* focused = Focused()) Activate(*focused);
-        break;
-    case Act::ResetCheats: ResetCheats(); break;
     case Act::Compile:
         compile_scheduled = ScheduleAotBuild();
         tool_error = compile_scheduled ? Act::None : act;
         break;
     case Act::Import: case Act::ResetSettings:
-        SaveLive();
-        // The import restarts the game: the options changed here go to config.cfg first, or they would be lost.
-        if (act == Act::Import && values != boot_values) {
-            try {
-                SaveMenuConfig(PortDirectory() / PortDir::Settings / "config.cfg", Selected());
-            } catch (const std::exception& error) {
-                Log(fmt::format("Cannot save the settings before the import: {}", error.what()));
-                tool_error = act;
-                break;
-            }
-        }
         if (act == Act::Import ? Window::RequestSaveImport() : Window::RequestResetSettings()) closing = true;
         else tool_error = act;
         break;
@@ -1224,6 +780,5 @@ void Screen::Draw() {
 }
 } // namespace
 
-void Configure(const Config& config) { screen.Configure(config); }
 bool Open() { return screen.Open(); }
 } // namespace Gow3::ControlsUi

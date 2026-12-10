@@ -6,7 +6,6 @@
 #include "ui/translation.h"
 #include "debug/dump_archive.h"
 #include "gpu/gpu_thread.h"
-#include "ui/controls_ui.h"
 #include "ui/settings.h"
 #include "patches/extras.h"
 #include "patches/memory_patcher.h"
@@ -1573,7 +1572,6 @@ void InstallHooks(Core::Module& eboot, const Config& config) {
     EventRegister(&kFrameProvider, nullptr, nullptr, &frame_events);
 #endif
     configured_frame_rate = GameFrameRate(config.fps);
-    ControlsUi::Configure(config);
     Settings::Page::Configure(config);
     // Ghidra: complete prologues, verified before the detours are installed.
     constexpr u8 ray[]{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
