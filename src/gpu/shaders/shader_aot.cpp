@@ -507,6 +507,9 @@ void Renderer::Impl::AotBuild() {
     Aot::SetPhase(Aot::Phase::Variants);
     run("contract", jobs);
 
+    using Clock = std::chrono::steady_clock;  // TEMP: the build's tail after the pipeline checks
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    Clock::time_point t_cleanup = Clock::now();
     if (caps.path != ShaderPath::Objects) {
         Aot::SetPhase(Aot::Phase::Pipelines);
         const auto pl_start = std::chrono::steady_clock::now();
@@ -802,15 +805,23 @@ void Renderer::Impl::AotBuild() {
             pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
             compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
             std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
+        t_cleanup = Clock::now();  // the scope's end destroys the check's libraries and modules
     }
+    const Clock::time_point t_keys = Clock::now();
 
     Aot::SetPhase(Aot::Phase::Finalizing);
     for (u32 f = 0; f < index.files.size(); ++f)
         if (const std::string name = f ? WadName(index.files[f].c_str()) : "EBOOT"; !name.empty() && !wad_keys[f].empty())
             cache.SetWadKeys(name, wad_keys[f], wad_binaries[f]);
+    const Clock::time_point t_hot = Clock::now();
     give_hot();  // again, with the binaries this build made
+    const Clock::time_point t_save = Clock::now();
     if (caps.path != ShaderPath::Objects) SavePipelineCache();
+    const Clock::time_point t_finish = Clock::now();
     cache.Finish();
+    const Clock::time_point t_end = Clock::now();
+    Say("TEMP AOT tail ms: cleanup %.0f wad keys %.0f hot %.0f save %.0f finish %.0f\n", ms(t_cleanup, t_keys), ms(t_keys, t_hot),
+        ms(t_hot, t_save), ms(t_save, t_finish), ms(t_finish, t_end));
     // The game waited for the build, so the WADs it opened meanwhile warmed their shaders but not their pipelines (the WAD
     // thread warms those only from here on): made now, before the first frames draw with them.
     if (caps.path != ShaderPath::Objects) {

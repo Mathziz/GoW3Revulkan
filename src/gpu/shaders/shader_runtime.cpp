@@ -633,6 +633,9 @@ void Renderer::Impl::LoadPipelineCache() {
     };
     static_assert(sizeof(Header) == 40);
     constexpr u32 kMagic = 0x43503347, kFormat = 1;  // "G3PC"
+    using Clock = std::chrono::steady_clock;  // TEMP: the load's split (read, unpack, hash, driver)
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const Clock::time_point t_open = Clock::now();
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return CreatePipelineCache({});
     const auto total = in.tellg();
@@ -645,14 +648,20 @@ void Renderer::Impl::LoadPipelineCache() {
         return CreatePipelineCache({});
     std::vector<u8> packed(size_t(hdr.packed_size));
     if (!in.read(reinterpret_cast<char*>(packed.data()), std::streamsize(packed.size()))) return CreatePipelineCache({});
+    const Clock::time_point t_read = Clock::now();
     std::vector<u8> raw(size_t(hdr.raw_size));
     const size_t got = ZSTD_decompress(raw.data(), raw.size(), packed.data(), packed.size());
     if (ZSTD_isError(got) || got != hdr.raw_size) return CreatePipelineCache({});
+    const Clock::time_point t_unpack = Clock::now();
     if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw))
         return CreatePipelineCache({});
+    const Clock::time_point t_hash = Clock::now();
     CreatePipelineCache(raw);
+    const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed)", raw.size() / 1048576.0, packed.size() / 1048576.0));
+    Gow3::Log(std::format("TEMP pipeline cache load ms: read {:.0f} unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_read),
+                          ms(t_read, t_unpack), ms(t_unpack, t_hash), ms(t_hash, t_create)));
 }
 
 // A save serializes, hashes and compresses the whole cache while the driver holds it (its compiles wait): only at the exit
