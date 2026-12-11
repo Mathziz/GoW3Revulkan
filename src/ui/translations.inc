@@ -424,6 +424,8 @@
      {"Desativado", "Aus", "Desactivado", "Désactivé", "Disattivo", "オフ", "끄기", "Desactivado", "Uit", "Wył.", "Desativado", "Выкл.", "Kapalı", "關閉"}},
     {"On",
      {"Ativado", "An", "Activado", "Activé", "Attivo", "オン", "켜기", "Activado", "Aan", "Wł.", "Ativado", "Вкл.", "Açık", "開啟"}},
+    {"Optimizing the pipeline cache… Please do not close the game.",
+     {"Otimizando o cache de pipelines… Não feche o jogo.", "Pipeline-Cache wird optimiert… Bitte das Spiel nicht schließen.", "Optimizando la caché de pipelines… No cierres el juego.", "Optimisation du cache des pipelines… Ne fermez pas le jeu.", "Ottimizzazione della cache delle pipeline… Non chiudere il gioco.", "パイプラインキャッシュを最適化中… ゲームを閉じないでください。", "파이프라인 캐시 최적화 중… 게임을 닫지 마세요.", "Optimizando la caché de pipelines… No cierres el juego.", "Pipelinecache optimaliseren… Sluit het spel niet af.", "Optymalizacja pamięci podręcznej potoków… Nie zamykaj gry.", "A otimizar a cache de pipelines… Não feche o jogo.", "Оптимизация кэша конвейеров… Не закрывайте игру.", "İşlem hattı önbelleği iyileştiriliyor… Lütfen oyunu kapatmayın.", "正在最佳化管線快取… 請勿關閉遊戲。"}},
     {"Other",
      {"Outros", "Sonstiges", "Otros", "Autres", "Altro", "その他", "기타", "Otros", "Overig", "Inne", "Outros", "Прочее", "Diğer", "其他"}},
     {"PAGE DOWN",

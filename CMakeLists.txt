@@ -135,12 +135,18 @@ BEGIN
 END
 ]] @ONLY)
     target_sources(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/version/${target}.rc)
+    set(GOW3_VERSION_TEXT "${text}" PARENT_SCOPE)
 endfunction()
 
 # One executable on Windows: antivirus machine learning flagged the small launchers of v0.1.5 to v0.2.1, never the
 # executable that holds the whole game. gow3_debug.cmd starts it with --debug.
 add_executable(gow3 WIN32 ${gow3_sources})
 gow3_version_resource(gow3 gow3.exe "GOW3ReVulkan native PC port runtime (Vulkan)")
+# The shader build screen embeds its background (#embed) and names the build in its footer; only its object depends on them.
+set_source_files_properties(${SRC}/present/splash.cpp PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/assets/splash_bg.jpg)
+if(GOW3_VERSION_TEXT)
+    set_source_files_properties(${SRC}/present/splash.cpp PROPERTIES COMPILE_DEFINITIONS "GOW3_VERSION_TEXT=\"${GOW3_VERSION_TEXT}\"")
+endif()
 if(NOT WIN32)
     # The debug launcher starts the same game with GOW3_DEBUG=1.
     add_executable(gow3_debug ${SRC}/main/gow3_debug.cpp)

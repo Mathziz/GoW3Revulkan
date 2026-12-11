@@ -11,6 +11,7 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -18,14 +19,28 @@
 #include "ui/gow3_ui_theme.h"
 #include "ui/game_language.h"
 #include "ui/imgui_layer.h"
+#include "ui/imgui_texture.h"
 #include "ui/translation.h"
 #include "main/host.h"
 #include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_cache.h"
 #include "present/window.h"
 
+#ifndef GOW3_VERSION_TEXT
+#define GOW3_VERSION_TEXT "development build"
+#endif
+
 namespace Gow3::Splash {
 namespace {
+// The scene behind the screen: a 4K PNG embedded in the executable, decoded when the screen first draws and released with it.
+// #embed keeps the 7 MB out of a generated source; Clang 19 and later take it in C++ as an extension.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+constexpr unsigned char kBackground[]{
+#embed "../../assets/splash_bg.jpg"
+};
+#pragma clang diagnostic pop
+
 // Before applying its saved preferences the guest opens the console's language WAD.
 const char* StartupTr(const char* english) { return UI::Tr(UI::StartupTextLanguage(), english); }
 std::atomic<bool> start_menu;
@@ -75,14 +90,28 @@ public:
         if (start_menu.load() || (logos && intro_ready)) {
             probe_frames.store(false, std::memory_order_release);
             removed = true;
+            background = {};
             state.store(State::Gone, std::memory_order_release);
             RemoveLayer(this);
             return;
         }
         const ImVec2 size = ImGui::GetIO().DisplaySize;
         auto* list = ImGui::GetBackgroundDrawList();
-        // Drawn, not an image: the screen owns no texture, so nothing of it stays in video memory once it is gone.
-        UI::DrawBasaltBackground(list, {0, 0}, size);
+        // The texture reaches the context at the next frame: the first one, and any screen whose image cannot be decoded,
+        // draws the basalt instead.
+        if (background) {
+            const ImGui::RefCountedTexture::Image image = background.GetTexture();
+            const float scale = std::max(size.x / float(image.width), size.y / float(image.height));
+            const float visible_x = size.x / (float(image.width) * scale), visible_y = size.y / (float(image.height) * scale);
+            list->AddImage(image.im_id, {0, 0}, size, {(1.0f - visible_x) * 0.5f, (1.0f - visible_y) * 0.5f},
+                           {(1.0f + visible_x) * 0.5f, (1.0f + visible_y) * 0.5f});
+        } else {
+            UI::DrawBasaltBackground(list, {0, 0}, size);
+        }
+        if (!background_tried) {
+            background_tried = true;
+            background = ImGui::RefCountedTexture::DecodePngTexture(std::vector<u8>(std::begin(kBackground), std::end(kBackground)));
+        }
         DrawProgress(list, size);
     }
 
@@ -157,73 +186,62 @@ private:
                                 : StartupTr("Starting");
 
         const float H = size.y, W = size.x;
-        const float cqw = std::min(W / 100.0f, H / 56.25f);
+        const float s = H / 1080.0f;  // the sizes below are the ones of a 1080p screen
+        const auto fade = [](float alpha) { return UI::Fade(UI::Theme::Basalt, alpha); };
 
-        // A basalt scrim over the bottom of the screen carries the text.
-        const ImU32 c0 = UI::Fade(UI::Theme::Basalt, 0.0f);
-        const ImU32 c1 = UI::Fade(UI::Theme::Basalt, 0.25f);
-        const ImU32 c2 = UI::Fade(UI::Theme::Basalt, 0.65f);
-        const ImU32 c3 = UI::Fade(UI::Theme::Basalt, 0.92f);
-        const ImU32 c4 = UI::Theme::Basalt;
-        const float scrim_top = H * 0.360f;
-        list->AddRectFilledMultiColor({0, scrim_top}, {W, scrim_top + 0.128f * H}, c0, c0, c1, c1);
-        list->AddRectFilledMultiColor({0, scrim_top + 0.128f * H}, {W, scrim_top + 0.243f * H}, c1, c1, c2, c2);
-        list->AddRectFilledMultiColor({0, scrim_top + 0.243f * H}, {W, scrim_top + 0.352f * H}, c2, c2, c3, c3);
-        list->AddRectFilledMultiColor({0, scrim_top + 0.352f * H}, {W, scrim_top + 0.461f * H}, c3, c3, c4, c4);
-        list->AddRectFilled({0, scrim_top + 0.461f * H}, {W, H}, c4);
+        // The bottom third darkens under the progress block.
+        list->AddRectFilledMultiColor({0, H * 0.55f}, {W, H * 0.78f}, fade(0.0f), fade(0.0f), fade(0.72f), fade(0.72f));
+        list->AddRectFilledMultiColor({0, H * 0.78f}, {W, H}, fade(0.72f), fade(0.72f), fade(0.94f), fade(0.94f));
 
         auto* font = UI::g_font_cinzel ? UI::g_font_cinzel : ImGui::GetFont();
-        const auto calc_w = [&](float px, const char* txt) { return font->CalcTextSizeA(px, FLT_MAX, 0, txt).x; };
         auto* body = UI::g_font_body ? UI::g_font_body : font;
-        const auto body_w = [&](float px, const char* txt) { return body->CalcTextSizeA(px, FLT_MAX, 0, txt).x; };
+        const auto centered = [&](ImFont* face, float px, float y, ImU32 color, const char* text) {
+            list->AddText(face, px, {(W - face->CalcTextSizeA(px, FLT_MAX, 0, text).x) * 0.5f, y}, color, text);
+        };
+        // A soft and a hard shadow keep the text readable over the pale skin and the red band.
+        const auto shadowed = [&](ImFont* face, float px, float y, ImU32 color, const char* text) {
+            const float x = (W - face->CalcTextSizeA(px, FLT_MAX, 0, text).x) * 0.5f;
+            list->AddText(face, px, {x + 0.07f * px, y + 0.07f * px}, fade(0.5f), text);
+            list->AddText(face, px, {x + 0.035f * px, y + 0.035f * px}, fade(0.95f), text);
+            list->AddText(face, px, {x, y}, color, text);
+        };
 
-        const float col_w = std::min(W * 0.82f, 58.0f * cqw);
+        // The port's name (not translated) above the brow.
+        const float wordmark_size = std::max(24.0f, 76.0f * s);
+        shadowed(font, wordmark_size, H * 0.215f - wordmark_size * 0.5f, UI::Theme::Text, "GOW III REVULKAN");
+
+        const float col_w = std::min(W * 0.82f, 1100.0f * s);
         const float col_left = (W - col_w) * 0.5f;
-        const float small_size    = std::max(12.0f, 0.98f * cqw);
-        const float count_size    = std::max(13.0f, 1.2f * cqw);
-        const float subtitle_size = std::max(12.0f, 1.05f * cqw);
-        const float wordmark_size = std::max(28.0f, 3.4f * cqw);
-        const float eta_size      = std::max(12.0f, 0.9f * cqw);
-        const float bar_h         = std::max(7.0f, 0.65f * cqw);
+        const float title_size = std::max(16.0f, 34.0f * s), subtitle_size = std::max(11.0f, 17.0f * s);
+        const float bar_h = std::max(7.0f, 14.0f * s), small_size = std::max(11.0f, 15.0f * s), footer_size = std::max(10.0f, 14.0f * s);
+        const float title_y = H * 0.69f;
+        const float subtitle_y = title_y + title_size * 1.45f;
+        const float bar_top = subtitle_y + subtitle_size + 22.0f * s;
+        const float bar_bot = bar_top + bar_h;
+        const float telemetry_y = bar_bot + 12.0f * s;
+        const float status_y = telemetry_y + small_size + 8.0f * s;
+        const float footer_y = H - 34.0f * s - footer_size;
 
-        const float y_eta = H - 3.4f * cqw - eta_size;
-        const float bar_bot = y_eta - 1.1f * cqw;
-        const float bar_top = bar_bot - bar_h;
-        const float subrow_y = bar_top - 0.9f * cqw - count_size;
-        const float subtitle_y = subrow_y - 2.0f * cqw - subtitle_size;
-        const float meander_h = std::max(8.0f, 0.9f * cqw);
-        const float meander_w = std::min(W * 0.5f, 30.0f * cqw);
-        const float meander_y = subtitle_y - 1.0f * cqw - meander_h;
-        const float wordmark_y = meander_y - 1.1f * cqw - wordmark_size;
-
-        // The port's name (not translated), gold over a crimson shadow, above a meander rule and what it is doing.
-        constexpr const char* kWordmark = "GOW3ReVulkan";
-        const float wordmark_x = (W - calc_w(wordmark_size, kWordmark)) * 0.5f;
-        const float shadow = std::max(1.5f, 0.14f * cqw);
-        list->AddText(font, wordmark_size, {wordmark_x + shadow, wordmark_y + shadow}, UI::Theme::Crimson, kWordmark);
-        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::Highlight, kWordmark);
-        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::Border, 1.4f);
-        const char* subtitle = StartupTr("Compiling shaders");
-        list->AddText(font, subtitle_size, {(W - calc_w(subtitle_size, subtitle)) * 0.5f, subtitle_y}, UI::Theme::TextSecondary, subtitle);
-
-        // The stage on the left, its count (pipelines in stage V) on the right, on one baseline.
-        list->AddText(body, small_size, {col_left, subrow_y + count_size - small_size}, UI::Theme::Text, stage_label);
-        if (count_text[0])
-            list->AddText(body, count_size, {col_left + col_w - body_w(count_size, count_text), subrow_y}, UI::Theme::Text, count_text);
+        shadowed(font, title_size, title_y, UI::Theme::Text, StartupTr("Compiling shaders"));
+        centered(body, subtitle_size, subtitle_y, UI::Theme::TextSecondary,
+                 StartupTr("Optimizing the pipeline cache… Please do not close the game."));
 
         list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + col_w, bar_bot},
             UI::Theme::Basalt, UI::Theme::Basalt, UI::Theme::Surface, UI::Theme::Surface);
         const float time_val = static_cast<float>(ImGui::GetTime());
         const float fill_w = std::clamp(col_w * shown, 0.0f, col_w);
+        // From crimson to the hotter red at the leading edge.
+        const auto fill = [&](float left, float right) {
+            list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot},
+                UI::Theme::Crimson, UI::Theme::CrimsonHover, UI::Theme::CrimsonHover, UI::Theme::Crimson);
+        };
         if (indeterminate) {
             const float segment = col_w * 0.22f, t = std::fmod(time_val / 1.8f, 1.0f);
             const float from = col_left - segment + t * (col_w + segment);
             const float left = std::max(col_left, from), right = std::min(col_left + col_w, from + segment);
-            if (right > left)
-                list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, UI::Theme::CrimsonHover, UI::Theme::CrimsonHover, UI::Theme::Crimson, UI::Theme::Crimson);
+            if (right > left) fill(left, right);
         } else if (fill_w > 1.0f) {
-            list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + fill_w, bar_bot},
-                UI::Theme::CrimsonHover, UI::Theme::CrimsonHover, UI::Theme::Crimson, UI::Theme::Crimson);
+            fill(col_left, col_left + fill_w);
 
             const float reference_radius = std::max(bar_h * 1.1f, col_w * 0.035f);
             const float glow_radius = reference_radius * 2.125f;
@@ -246,30 +264,36 @@ private:
                 list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, g0, g1, g1, g0);
             }
             // A gold edge where the work is.
-            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::Highlight);
+            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 2.0f * s), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::Highlight);
         }
         list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::Border, 0.0f, 0, 1.0f);
 
-        // Below the bar: the estimate for the stage, or what it is doing.
-        list->AddText(body, eta_size, {(W - body_w(eta_size, status)) * 0.5f, y_eta}, UI::Theme::Text, status);
+        // Under the bar: the stage and its count, then the estimate for it or what it is doing.
+        char telemetry[256], percent_text[16];
+        percent_text[0] = 0;
+        if (measured && total_weight) Put(percent_text, " ({}%)", int(std::lround(100.0 * fraction)));
+        centered(body, small_size, telemetry_y, UI::Theme::Text,
+                 Put(telemetry, "{}{}{}{} • Vulkan 1.3 • AOT Build", stage_label, count_text[0] ? " • " : "", count_text, percent_text));
+        centered(body, small_size, status_y, UI::Theme::TextSecondary, status);
 
-        if (stage != Phase::Finalizing) DrawSkip(list, size, cqw, y_eta + eta_size * 0.5f, small_size);
+        list->AddText(body, footer_size, {48.0f * s, footer_y}, UI::Theme::TextSecondary, "GOW3ReVulkan " GOW3_VERSION_TEXT);
+        if (stage != Phase::Finalizing) DrawSkip(list, size, s, footer_y + footer_size * 0.5f, footer_size);
     }
 
     const std::pair<double, double>& Sample(size_t k) const { return samples[(samples_first + k) % samples.size()]; }
 
     // Holding Circle (or Escape) closes the ring around its button; a full ring leaves the build and restarts the game with JIT
     // shaders for that run (the saved setting stays AOT).
-    void DrawSkip(ImDrawList* list, ImVec2 size, float cqw, float center_y, float label_size) {
+    void DrawSkip(ImDrawList* list, ImVec2 size, float s, float center_y, float label_size) {
         constexpr float hold_seconds = 1.2f;
         auto* font = UI::g_font_cinzel ? UI::g_font_cinzel : ImGui::GetFont();
         const char* label = StartupTr(skipping ? "Restarting…" : "Hold to skip");
         // The ring goes around Circle, or around the Escape key's cap with the keyboard and mouse.
-        const float radius = std::max(11.0f, 0.95f * cqw), glyph_w = UI::HintGlyphWidth(UI::PS4Symbol::Circle, radius, font);
-        const float ring = (ImGui::Core::GamepadPrompts() ? radius : std::hypot(glyph_w * 0.5f, radius * 0.85f)) + std::max(3.0f, 0.3f * cqw);
+        const float radius = std::max(11.0f, 18.0f * s), glyph_w = UI::HintGlyphWidth(UI::PS4Symbol::Circle, radius, font);
+        const float ring = (ImGui::Core::GamepadPrompts() ? radius : std::hypot(glyph_w * 0.5f, radius * 0.85f)) + std::max(3.0f, 6.0f * s);
         const float gap = label_size * 0.9f;  // from the ring, not the button, to the text
         const float width = ring * 2.0f + gap + font->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label).x;
-        const ImVec2 center{size.x - 4.0f * cqw - width + ring, center_y};
+        const ImVec2 center{size.x - 48.0f * s - width + ring, center_y};
 
         if (!skipping) {
             const bool held = ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight) || ImGui::IsKeyDown(ImGuiKey_Escape);
@@ -277,7 +301,7 @@ private:
             hold = held ? std::min(1.0f, hold + step / hold_seconds) : std::max(0.0f, hold - step * 3.0f);
             if (hold >= 1.0f && Window::RequestJitRestart()) skipping = true;
         }
-        const float thickness = std::max(2.0f, 0.2f * cqw);
+        const float thickness = std::max(2.0f, 4.0f * s);
         list->AddCircle(center, ring, UI::Fade(UI::Theme::Border, 0.5f), 48, thickness);
         if (hold > 0.0f) {
             constexpr float start = -1.5707963f;  // the top, filling clockwise
@@ -288,7 +312,8 @@ private:
         list->AddText(font, label_size, {center.x + ring + gap, center_y - label_size * 0.55f}, UI::Theme::Text, label);
     }
 
-    bool logos, removed{};
+    bool logos, removed{}, background_tried{};
+    ImGui::RefCountedTexture background;
     std::optional<std::chrono::steady_clock::time_point> phase;
     Gpu::Aot::Phase current = Gpu::Aot::Phase::Waiting;
     std::array<std::pair<double, double>, 128> samples;  // (seconds, work) of the last 10 s, every 0.1 s
