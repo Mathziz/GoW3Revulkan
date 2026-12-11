@@ -146,7 +146,8 @@ private:
         if (is_cache && total) *std::copy_n(" MB", 4, PutCount(std::copy_n(" / ", 3, PutCount(count_text, done >> 20)), total >> 20)) = 0;
         else if (measured && total) *PutCount(std::copy_n(" / ", 3, PutCount(count_text, done)), total) = 0;
 
-        const char* stage_label = stage == Phase::Index      ? StartupTr("Stage I · Reading files")
+        const char* stage_label = is_cache && total          ? StartupTr("Loading the pipeline cache…")
+                                : stage == Phase::Index      ? StartupTr("Stage I · Reading files")
                                 : stage == Phase::Recipes    ? StartupTr("Stage II · Shader recipes")
                                 : stage == Phase::Catalog    ? StartupTr("Stage III · Reading the catalog")
                                 : stage == Phase::Variants   ? StartupTr("Stage IV · Shaders")
