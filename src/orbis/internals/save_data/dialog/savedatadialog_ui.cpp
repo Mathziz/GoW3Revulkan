@@ -573,7 +573,7 @@ void SaveDialogUi::DrawItem(int id, const SaveDialogState::Item& item, bool clic
                          {outer_pos.x + avail_w - (1.0f - t) * 8.0f * S, outer_pos.y + (6.0f - 4.0f * t) * S + base_card_h + 8.0f * S * t}};
     auto* draw = window.DrawList;
 
-    Gow3::UI::DrawFocusCard(draw, card_bb.Min, card_bb.Max, t, S);
+    Gow3::UI::DrawFocusCard(draw, card_bb.Min, card_bb.Max, t);
 
     // Thumbnail
     const float pad = (6.0f + t) * S;
@@ -586,10 +586,10 @@ void SaveDialogUi::DrawItem(int id, const SaveDialogState::Item& item, bool clic
         draw->AddImage(item.icon.GetTexture().im_id, thumb_min, thumb_max);
     } else {
         draw->AddRectFilled(thumb_min, thumb_max, IM_COL32(18, 5, 5, 255), 2.0f);
-        if (item.is_new) DrawPlus(draw, (thumb_min + thumb_max) * 0.5f, thumb_h * 0.30f, Fade(Gow3::UI::Theme::GoldLight, 0.55f + 0.45f * t));
+        if (item.is_new) DrawPlus(draw, (thumb_min + thumb_max) * 0.5f, thumb_h * 0.30f, Fade(Gow3::UI::Theme::Text, 0.55f + 0.45f * t));
     }
     draw->AddRect(thumb_min, thumb_max, Fade(IM_COL32(201, 158, 75, 90), 1.0f - t), 2.0f, 0, 1.0f);
-    draw->AddRect(thumb_min, thumb_max, Fade(Gow3::UI::Theme::GoldLight, t), 2.0f, 0, 1.6f);
+    draw->AddRect(thumb_min, thumb_max, Fade(Gow3::UI::Theme::Text, t), 2.0f, 0, 1.6f);
 
     // Text Information
     auto* font = Gow3::UI::g_font_cinzel ? Gow3::UI::g_font_cinzel : ImGui::GetFont();
@@ -599,7 +599,7 @@ void SaveDialogUi::DrawItem(int id, const SaveDialogState::Item& item, bool clic
     const ImVec4 text_clip{text_x, card_bb.Min.y, card_bb.Max.x - pad, card_bb.Max.y};
     const float title_font_size = (23.0f + 4.0f * t) * S;
     if (t > 0.0f) draw->AddText(font, title_font_size, {text_x + 1.0f, text_y + 1.0f}, Fade(IM_COL32(0, 0, 0, 200), t), info.display_title.c_str(), nullptr, 0.0f, &text_clip);
-    draw->AddText(font, title_font_size, {text_x, text_y}, ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::TextMain), ImVec4{1, 1, 1, 1}, t)), info.display_title.c_str(), nullptr, 0.0f, &text_clip);
+    draw->AddText(font, title_font_size, {text_x, text_y}, ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::Text), ImVec4{1, 1, 1, 1}, t)), info.display_title.c_str(), nullptr, 0.0f, &text_clip);
 
     // Subtitle: kind of save, difficulty and play time, as far as the save says
     const float sub_font_size = (19.0f + 2.0f * t) * S;
@@ -617,7 +617,7 @@ void SaveDialogUi::DrawItem(int id, const SaveDialogState::Item& item, bool clic
     }
 
     const ImU32 sub_color = item.is_corrupted ? IM_COL32(239, 68, 68, 255)
-                          : ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::TextMuted), ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::GoldLight), t));
+                          : ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::TextSecondary), ImGui::ColorConvertU32ToFloat4(Gow3::UI::Theme::Text), t));
     draw->AddText(font, sub_font_size, {text_x, sub_y}, sub_color, sub_text.c_str(), nullptr, 0.0f, &text_clip);
 }
 
@@ -642,7 +642,7 @@ void SaveDialogUi::DrawList(bool interactive) {
     const float omega_cy = pad_y + omega_r;
 
     const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 2.1f);
-    Gow3::UI::DrawOmegaSymbol(list, {omega_cx, omega_cy}, omega_r, Gow3::UI::Theme::GoldBronze, pulse, true);
+    Gow3::UI::DrawOmegaSymbol(list, {omega_cx, omega_cy}, omega_r, Gow3::UI::Theme::Highlight, pulse, true);
 
     const char* header_title = state->type == DialogType::SAVE   ? text.save_game
                              : state->type == DialogType::DELETE ? text.delete_save
@@ -653,7 +653,7 @@ void SaveDialogUi::DrawList(bool interactive) {
     const float title_y = omega_cy - header_font_size * 0.5f;
 
     list->AddText(font, header_font_size, {title_x + 1.5f, title_y + 1.5f}, IM_COL32(0, 0, 0, 220), header_title);
-    list->AddText(font, header_font_size, {title_x, title_y}, Gow3::UI::Theme::GoldLight, header_title);
+    list->AddText(font, header_font_size, {title_x, title_y}, Gow3::UI::Theme::Text, header_title);
 
     if (state->type == DialogType::LOAD) {
         // The EBOOT patch allows 64 manual slots; only the original AUTOSAVE and USERDATA are reserved.
@@ -661,14 +661,14 @@ void SaveDialogUi::DrawList(bool interactive) {
         const auto counter = fmt::format(fmt::runtime(text.save_count), used);
         const float size = header_font_size * 0.65f;
         const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, counter.c_str());
-        list->AddText(font, size, {right_edge - extent.x, omega_cy - extent.y * 0.5f}, Gow3::UI::Theme::GoldMuted, counter.c_str());
+        list->AddText(font, size, {right_edge - extent.x, omega_cy - extent.y * 0.5f}, Gow3::UI::Theme::TextSecondary, counter.c_str());
     }
 
     // 2. Greek Meander Divider Ribbon (True classic, uniform spacing, zero gaps, zero overlap)
     const float meander_w = right_edge - pad_x;
     const float meander_h = std::max(10.0f, 1.15f * cqw);
     const float meander_y = pad_y + 3.4f * cqw;
-    Gow3::UI::DrawGreekMeander(list, {pad_x, meander_y}, meander_w, meander_h, Gow3::UI::Theme::GoldBronze, 1.8f);
+    Gow3::UI::DrawGreekMeander(list, {pad_x, meander_y}, meander_w, meander_h, Gow3::UI::Theme::Highlight, 1.8f);
 
 
     // 3. Grid Geometry
@@ -712,7 +712,7 @@ void SaveDialogUi::DrawList(bool interactive) {
     PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(20, 12, 10, 200));
     PushStyleColor(ImGuiCol_ScrollbarGrab, IM_COL32(131, 102, 57, 230));
     PushStyleColor(ImGuiCol_ScrollbarGrabHovered, IM_COL32(177, 140, 73, 245));
-    PushStyleColor(ImGuiCol_ScrollbarGrabActive, Gow3::UI::Theme::GoldBronze);
+    PushStyleColor(ImGuiCol_ScrollbarGrabActive, Gow3::UI::Theme::Highlight);
     const bool pin_focus = total_items > 0 && (initial_focus || repin_focus);
     if (pin_focus) {
         // Set the scroll before drawing so Cross cannot confirm a row hidden on the opening frame.
@@ -729,7 +729,7 @@ void SaveDialogUi::DrawList(bool interactive) {
         const float size = std::max(14.0f, 1.1f * cqw);
         const char* none = text.no_data;
         const ImVec2 extent = body->CalcTextSizeA(size, FLT_MAX, 0.0f, none);
-        GetWindowDrawList()->AddText(body, size, GetWindowPos() + ImVec2{(left_w - extent.x) * 0.5f, grid_h * 0.4f}, Gow3::UI::Theme::TextMuted, none);
+        GetWindowDrawList()->AddText(body, size, GetWindowPos() + ImVec2{(left_w - extent.x) * 0.5f, grid_h * 0.4f}, Gow3::UI::Theme::TextSecondary, none);
     }
     int item_idx = 0;
     if (state->new_item.has_value()) {
@@ -767,11 +767,11 @@ void SaveDialogUi::DrawList(bool interactive) {
             list->AddImage(texture.im_id, pv_thumb_pos, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h});
         } else {
             list->AddRectFilled(pv_thumb_pos, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h}, IM_COL32(18, 5, 5, 255), 3.0f);
-            if (selected_item->is_new) DrawPlus(list, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h} * 0.5f, pv_thumb_h * 0.16f, Fade(Gow3::UI::Theme::GoldLight, 0.8f));
+            if (selected_item->is_new) DrawPlus(list, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h} * 0.5f, pv_thumb_h * 0.16f, Fade(Gow3::UI::Theme::Text, 0.8f));
         }
 
         // Gold border & glow around large preview
-        list->AddRect(pv_thumb_pos, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h}, Gow3::UI::Theme::GoldBronze, 3.0f, 0, 2.0f);
+        list->AddRect(pv_thumb_pos, pv_thumb_pos + ImVec2{pv_thumb_w, pv_thumb_h}, Gow3::UI::Theme::Highlight, 3.0f, 0, 2.0f);
 
         const char* pv_title = info.clean_title.c_str();
         const float pv_title_size = std::max(18.0f, 1.45f * cqw);
@@ -779,7 +779,7 @@ void SaveDialogUi::DrawList(bool interactive) {
         const float pv_title_h = font->CalcTextSizeA(pv_title_size, FLT_MAX, right_w, pv_title).y;
 
         list->AddText(font, pv_title_size, {right_x + 1.0f, pv_title_y + 1.0f}, IM_COL32(0, 0, 0, 220), pv_title, nullptr, right_w);
-        list->AddText(font, pv_title_size, {right_x, pv_title_y}, Gow3::UI::Theme::GoldLight, pv_title, nullptr, right_w);
+        list->AddText(font, pv_title_size, {right_x, pv_title_y}, Gow3::UI::Theme::Text, pv_title, nullptr, right_w);
 
         // Thin gold divider
         const float div_y = pv_title_y + pv_title_h + 0.8f * cqw;
@@ -803,16 +803,16 @@ void SaveDialogUi::DrawList(bool interactive) {
         };
 
         const auto add_row = [&](const char* label, const char* value, ImU32 color) {
-            list->AddText(body, lbl_size, {right_x, row_y}, Gow3::UI::Theme::GoldMuted, label, nullptr, label_width);
+            list->AddText(body, lbl_size, {right_x, row_y}, Gow3::UI::Theme::TextSecondary, label, nullptr, label_width);
             list->AddText(body, lbl_size, {val_x, row_y}, color, value, nullptr, val_width);
             const float label_height = body->CalcTextSizeA(lbl_size, FLT_MAX, label_width, label).y;
             const float value_height = body->CalcTextSizeA(lbl_size, FLT_MAX, val_width, value).y;
             row_y += std::max(row_h, std::max(label_height, value_height) + lbl_size * 0.35f);
         };
-        if (!selected_item->dir_name.empty()) add_row(text.folder, selected_item->dir_name.c_str(), Gow3::UI::Theme::GoldLight);
+        if (!selected_item->dir_name.empty()) add_row(text.folder, selected_item->dir_name.c_str(), Gow3::UI::Theme::Text);
         if (selected_item->is_corrupted) add_row(text.condition, text.corrupted, IM_COL32(239, 68, 68, 255));
         for (const auto& [label, value] : stats)
-            if (!value->empty()) add_row(label, value->c_str(), Gow3::UI::Theme::TextMain);
+            if (!value->empty()) add_row(label, value->c_str(), Gow3::UI::Theme::Text);
     }
 
     // 7. Footer: Authentic PlayStation 4 Vector Buttons (Cross SELECT, Circle BACK)
@@ -854,7 +854,7 @@ void SaveDialogUi::DrawList(bool interactive) {
         else Gow3::UI::DrawKeyCap(list, center, h, "F", font);
         const char* label = text.open_folder;
         const float label_x = pad_x + w + btn_font_size * 0.55f;
-        list->AddText(font, btn_font_size, {label_x, footer_y - btn_font_size * 0.55f}, Gow3::UI::Theme::GoldLight, label);
+        list->AddText(font, btn_font_size, {label_x, footer_y - btn_font_size * 0.55f}, Gow3::UI::Theme::Text, label);
         folder_button = {{pad_x, footer_y - btn_radius},
                          {label_x + font->CalcTextSizeA(btn_font_size, FLT_MAX, 0.0f, label).x, footer_y + btn_radius}};
     }
@@ -980,7 +980,7 @@ struct ModalButtons {
         BeginGroup();
         PushFont(Gow3::UI::g_font_cinzel, 20.0f * S);
         PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-        PushStyleColor(ImGuiCol_Text, Gow3::UI::Theme::GoldLight);
+        PushStyleColor(ImGuiCol_Text, Gow3::UI::Theme::Text);
     }
     ~ModalButtons() {
         PopStyleColor();
@@ -1033,7 +1033,7 @@ void SaveDialogUi::DrawUser() {
         DrawItem(0, *state->new_item, false);
     }
 
-    ModalMessage(user_state.msg, user_state.msg_type == UserMessageType::ERROR ? IM_COL32(255, 51, 51, 255) : Gow3::UI::Theme::TextMain, S);
+    ModalMessage(user_state.msg, user_state.msg_type == UserMessageType::ERROR ? IM_COL32(255, 51, 51, 255) : Gow3::UI::Theme::Text, S);
 
     if (btn_type != ButtonType::NONE) {
         const bool two = btn_type == ButtonType::YESNO || btn_type == ButtonType::OKCANCEL;
@@ -1060,7 +1060,7 @@ void SaveDialogUi::DrawSystemMessage() {
         DrawItem(0, *state->new_item, false);
     }
 
-    ModalMessage(sys_state.msg, Gow3::UI::Theme::TextMain, S);
+    ModalMessage(sys_state.msg, Gow3::UI::Theme::Text, S);
 
     const bool extra = sys_state.show_no || sys_state.show_cancel;
     const int count = (sys_state.hide_ok ? 0 : 1) + (extra ? 1 : 0);
@@ -1086,7 +1086,7 @@ void SaveDialogUi::DrawErrorCode() {
         DrawItem(0, *state->new_item, false);
     }
 
-    ModalMessage(err_state.error_msg, Gow3::UI::Theme::TextMain, S);
+    ModalMessage(err_state.error_msg, Gow3::UI::Theme::Text, S);
 
     ModalButtons buttons(S, 1);
     if (buttons.Button(state->Text().ok)) Finish(ButtonId::OK);
@@ -1104,7 +1104,7 @@ void SaveDialogUi::DrawProgressBar() {
         DrawItem(0, *state->new_item, false);
     }
 
-    ModalMessage(bar_state.msg, Gow3::UI::Theme::TextMain, S);
+    ModalMessage(bar_state.msg, Gow3::UI::Theme::Text, S);
 
     // Clean Arterial Blood Trench progress bar (the draw list takes screen coordinates)
     const float bar_w = ws.x * 0.70f;
@@ -1113,16 +1113,16 @@ void SaveDialogUi::DrawProgressBar() {
     const float bar_y = GetWindowPos().y + ws.y - 50.0f * S;
 
     list->AddRectFilledMultiColor({bar_x, bar_y}, {bar_x + bar_w, bar_y + bar_h},
-        Gow3::UI::Theme::BloodTrenchDark, Gow3::UI::Theme::BloodTrenchDark,
-        Gow3::UI::Theme::BloodTrenchMid, Gow3::UI::Theme::BloodTrenchMid);
+        Gow3::UI::Theme::Basalt, Gow3::UI::Theme::Basalt,
+        Gow3::UI::Theme::Surface, Gow3::UI::Theme::Surface);
 
     const float fill_w = bar_w * std::clamp(static_cast<float>(bar_state.progress) / 100.0f, 0.0f, 1.0f);
     if (fill_w > 1.0f) {
         list->AddRectFilledMultiColor({bar_x, bar_y}, {bar_x + fill_w, bar_y + bar_h},
-            Gow3::UI::Theme::BloodCore, Gow3::UI::Theme::BloodCore,
-            Gow3::UI::Theme::BloodDeep, Gow3::UI::Theme::BloodDeep);
+            Gow3::UI::Theme::CrimsonHover, Gow3::UI::Theme::CrimsonHover,
+            Gow3::UI::Theme::Crimson, Gow3::UI::Theme::Crimson);
     }
-    list->AddRect({bar_x, bar_y}, {bar_x + bar_w, bar_y + bar_h}, Gow3::UI::Theme::GoldBronze, 1.0f, 0, 1.5f);
+    list->AddRect({bar_x, bar_y}, {bar_x + bar_w, bar_y + bar_h}, Gow3::UI::Theme::Highlight, 1.0f, 0, 1.5f);
 }
 
 // A notice over the list: a title, the message under it wrapped and centered, then Back (and Confirm, when it asks).
@@ -1137,7 +1137,7 @@ SaveDialogUi::Answer SaveDialogUi::DrawNotice(const ImGuiIO& io, const char* tit
 
     const float title_size = std::max(20.0f, H * 0.045f);
     const ImVec2 text_size = font->CalcTextSizeA(title_size, FLT_MAX, 0.0f, title);
-    overlay->AddText(font, title_size, {(W - text_size.x) * 0.5f, H * 0.42f - text_size.y * 0.5f}, Gow3::UI::Theme::TextMain, title);
+    overlay->AddText(font, title_size, {(W - text_size.x) * 0.5f, H * 0.42f - text_size.y * 0.5f}, Gow3::UI::Theme::Text, title);
 
     const float body_size = std::max(14.0f, H * 0.024f), wrap_width = W * 0.7f;
     float y = H * 0.42f + text_size.y * 0.5f + body_size;
@@ -1148,7 +1148,7 @@ SaveDialogUi::Answer SaveDialogUi::DrawNotice(const ImGuiIO& io, const char* tit
         const char* trim = next;
         while (trim > s && (trim[-1] == ' ' || trim[-1] == '\n')) --trim;
         const float line_w = body_font->CalcTextSizeA(body_size, FLT_MAX, 0.0f, s, trim).x;
-        overlay->AddText(body_font, body_size, {(W - line_w) * 0.5f, y}, Gow3::UI::Theme::TextMuted, s, trim);
+        overlay->AddText(body_font, body_size, {(W - line_w) * 0.5f, y}, Gow3::UI::Theme::TextSecondary, s, trim);
         y += body_size * 1.35f;
         for (s = next; s < end && (*s == ' ' || *s == '\n'); ++s) {}
     }
@@ -1170,10 +1170,10 @@ SaveDialogUi::Answer SaveDialogUi::DrawNotice(const ImGuiIO& io, const char* tit
             const float from = head - tail + tail * i / pieces, to = head - tail + tail * (i + 1) / pieces + 0.02f;
             const float alpha = static_cast<float>(i + 1) / pieces;
             overlay->PathArcTo(center, spin_r, from, to, 4);
-            overlay->PathStroke(Fade(Gow3::UI::Theme::GoldLight, alpha * alpha), 0, thickness);
+            overlay->PathStroke(Fade(Gow3::UI::Theme::Text, alpha * alpha), 0, thickness);
         }
-        overlay->AddCircleFilled({center.x + std::cos(head) * spin_r, center.y + std::sin(head) * spin_r}, thickness * 0.9f, Gow3::UI::Theme::BloodCore);
-        Gow3::UI::DrawOmegaSymbol(overlay, center, spin_r * 0.5f, Gow3::UI::Theme::GoldBronze, 0.5f + 0.5f * std::sin(time * 2.1f), false);
+        overlay->AddCircleFilled({center.x + std::cos(head) * spin_r, center.y + std::sin(head) * spin_r}, thickness * 0.9f, Gow3::UI::Theme::CrimsonHover);
+        Gow3::UI::DrawOmegaSymbol(overlay, center, spin_r * 0.5f, Gow3::UI::Theme::Highlight, 0.5f + 0.5f * std::sin(time * 2.1f), false);
         return Answer::None;
     }
     struct Choice { Gow3::UI::PS4Symbol symbol; const char* label; Answer answer; float width; ImRect rect; };
@@ -1425,8 +1425,8 @@ void SaveDialogUi::Draw() {
             SetNextWindowFocus();
         }
 
-        PushStyleColor(ImGuiCol_WindowBg, Gow3::UI::Theme::ObsidianBg);
-        PushStyleColor(ImGuiCol_Border, Gow3::UI::Theme::GoldBronze);
+        PushStyleColor(ImGuiCol_WindowBg, Gow3::UI::Theme::Basalt);
+        PushStyleColor(ImGuiCol_Border, Gow3::UI::Theme::Highlight);
         PushStyleColor(ImGuiCol_Button, Gow3::UI::Theme::PS4BtnBg);
         PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(40, 20, 20, 255));
         PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(80, 15, 15, 255));
@@ -1436,7 +1436,7 @@ void SaveDialogUi::Draw() {
 
             // Meander line at top of modal
             const float m_w = GetContentRegionAvail().x;
-            Gow3::UI::DrawGreekMeander(GetWindowDrawList(), GetCursorScreenPos(), m_w, 12.0f * UiScale(), Gow3::UI::Theme::GoldBronze, 1.5f);
+            Gow3::UI::DrawGreekMeander(GetWindowDrawList(), GetCursorScreenPos(), m_w, 12.0f * UiScale(), Gow3::UI::Theme::Highlight, 1.5f);
             Dummy({0, 16.0f * UiScale()});
 
             BeginGroup();

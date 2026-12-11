@@ -182,6 +182,7 @@ void Initialize(SDL_Window* window) {
         io.Fonts->AddFontFromMemoryTTF((void*)Cinzel_Bold_data, Cinzel_Bold_size, 0.0f, &cfg);
     }
     StyleColorsDark();
+    Gow3::UI::Theme::Apply(GetStyle());
     GetStyle().FontSizeBase = 20.f;
     if (!ImGui_ImplSDL3_InitForVulkan(window)) throw std::runtime_error("Initialize dialog input");
 }

@@ -35,7 +35,7 @@ namespace Theme = UI::Theme;
 using namespace ImGui;
 
 // The name of a resting row: under the focused card's white and the gold titles, over the muted reading text.
-constexpr ImU32 RestText = IM_COL32(190, 181, 163, 255);
+constexpr ImU32 RestText = Theme::TextSecondary;
 
 // What the game reads: each action is a PlayStation output of the input config. `fallback` is the controller input bound to
 // it by default (empty for the analog directions, which the stick itself drives). The keyboard keys of an output are its
@@ -159,7 +159,7 @@ void DrawKey(ImDrawList* list, ImVec2 c, float h, float max_w, const std::string
     if (token.empty()) {
         const auto* none = Tr("None");
         const ImVec2 extent = font->CalcTextSizeA(h * 0.5f, FLT_MAX, 0.0f, none);
-        return list->AddText(font, h * 0.5f, c - extent * 0.5f, Theme::TextMuted, none);
+        return list->AddText(font, h * 0.5f, c - extent * 0.5f, Theme::TextSecondary, none);
     }
     const ImVec2 dir = token == "up" ? ImVec2{0, -1} : token == "down" ? ImVec2{0, 1} : token == "left" ? ImVec2{-1, 0} : token == "right" ? ImVec2{1, 0} : ImVec2{0, 0};
     const auto unknown = key == keys.end() ? Upper(token) : std::string{};
@@ -333,11 +333,11 @@ void Screen::BeginList(const char* id, const Layout& L) {
     SetCursorPos({L.pad_x, L.grid_top});
     PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{16.0f * S, 8.0f * S});
     PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::max(10.0f, 0.85f * L.cqw));
-    PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 2.0f);
-    PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(20, 12, 10, 200));
-    PushStyleColor(ImGuiCol_ScrollbarGrab, IM_COL32(131, 102, 57, 230));
-    PushStyleColor(ImGuiCol_ScrollbarGrabHovered, IM_COL32(177, 140, 73, 245));
-    PushStyleColor(ImGuiCol_ScrollbarGrabActive, Theme::GoldBronze);
+    PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 0.0f);
+    PushStyleColor(ImGuiCol_ScrollbarBg, Theme::Basalt);
+    PushStyleColor(ImGuiCol_ScrollbarGrab, Theme::Border);
+    PushStyleColor(ImGuiCol_ScrollbarGrabHovered, Theme::Highlight);
+    PushStyleColor(ImGuiCol_ScrollbarGrabActive, Theme::Highlight);
     BeginChild(id, {L.left_w, L.grid_h}, ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
     // The rows' ids belong to this child. While a button is being captured the focus stays where it was, whatever the pad does.
     if (pin || capturing >= 0 || swallow) {
@@ -392,7 +392,7 @@ void Screen::DrawCard(ImFont* font, const ImRect& bb, float right, float t, cons
     const ImVec2 min{bb.Min.x + rest * 8.0f * S, bb.Min.y + (6.0f - 4.0f * t) * S};
     const ImVec2 max{right - rest * 8.0f * S, min.y + (kCard + 8.0f * t) * S};
     auto* draw = GetWindowDrawList();
-    UI::DrawFocusCard(draw, min, max, t, S);
+    UI::DrawFocusCard(draw, min, max, t);
     float size = (21.0f + 3.0f * t) * S;
     ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, name.c_str());
     const float max_w = std::max(40.0f * S, (max.x - min.x) - 24.0f * S);
@@ -413,8 +413,8 @@ float Screen::DrawPaneTitle(const Layout& L, ImDrawList* list, ImFont* font, con
         size *= L.right_w / extent.x;
     }
     const float line = L.grid_top + base_size + 0.8f * L.cqw;
-    ShadowText(list, font, size, {L.right_x, L.grid_top + (base_size - size) * 0.5f}, Theme::GoldLight, title);
-    list->AddLine({L.right_x, line}, {L.right_x + L.right_w, line}, IM_COL32(201, 158, 75, 55), 1.0f);
+    ShadowText(list, font, size, {L.right_x, L.grid_top + (base_size - size) * 0.5f}, Theme::Text, title);
+    list->AddLine({L.right_x, line}, {L.right_x + L.right_w, line}, Theme::Divider, 1.0f);
     return line + 1.2f * L.cqw;
 }
 
@@ -432,7 +432,7 @@ void Screen::ControlRow(int index, ImFont* font) {
     // The arrow stays centered between the card's edge and the gamepad box; the focus grows the card and pushes it to the right.
     const float top = bb.Min.y + 6.0f * S, mid_y = top + base * 0.5f, edge = c.card_right - (1.0f - t) * 8.0f * S;
     const float len = 18.0f * S, head = 8.0f * S, x1 = (edge + c.pad_min + len) * 0.5f, x0 = x1 - len;
-    for (const auto [color, alpha] : {std::pair{Theme::GoldMuted, 1.0f - t}, std::pair{Theme::GoldLight, t}}) {
+    for (const auto [color, alpha] : {std::pair{Theme::Border, 1.0f - t}, std::pair{Theme::Text, t}}) {
         draw->AddLine({x0, mid_y}, {x1 - head * 0.5f, mid_y}, Fade(color, alpha), 2.2f * S);
         draw->AddTriangleFilled({x1, mid_y}, {x1 - head, mid_y - head * 0.62f}, {x1 - head, mid_y + head * 0.62f}, Fade(color, alpha));
     }
@@ -441,12 +441,12 @@ void Screen::ControlRow(int index, ImFont* font) {
     for (const bool pad : {true, false}) { // waiting for an input, both boxes pulse
         const ImVec2 box_min{pad ? c.pad_min : c.key_min, top}, box_max{pad ? c.pad_max : c.key_max, top + base}, center = (box_min + box_max) * 0.5f;
         if (capturing == index) {
-            draw->AddRectFilled(box_min, box_max, Fade(Theme::GoldBronze, 0.10f + 0.28f * pulse), 3.0f * S);
-            draw->AddRect(box_min, box_max, Fade(Theme::GoldLight, 0.35f + 0.65f * pulse), 3.0f * S, 0, 2.0f);
+            draw->AddRectFilled(box_min, box_max, Fade(Theme::Highlight, 0.10f + 0.28f * pulse));
+            draw->AddRect(box_min, box_max, Fade(Theme::Text, 0.35f + 0.65f * pulse), 0.0f, 0, 2.0f);
             continue;
         }
-        draw->AddRectFilled(box_min, box_max, IM_COL32(18, 5, 5, 255), 3.0f * S);
-        draw->AddRect(box_min, box_max, Fade(Theme::GoldBronze, 0.35f + 0.4f * t), 3.0f * S, 0, 1.2f);
+        draw->AddRectFilled(box_min, box_max, Theme::Surface);
+        draw->AddRect(box_min, box_max, Fade(Theme::Highlight, 0.35f + 0.4f * t), 0.0f, 0, 1.2f);
         if (!pad) {
             DrawKey(draw, center, c.glyph_h, box_max.x - box_min.x - 12.0f * S, keys[index].empty() ? std::string{} : keys[index].front(), font);
             continue;
@@ -459,13 +459,13 @@ void Screen::ControlRow(int index, ImFont* font) {
             float size = 15.0f * S;
             ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, stick);
             if (extent.x > box_max.x - box_min.x - 8.0f * S) size *= (box_max.x - box_min.x - 8.0f * S) / extent.x, extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, stick);
-            draw->AddText(font, size, center - extent * 0.5f, Theme::GoldMuted, stick);
+            draw->AddText(font, size, center - extent * 0.5f, Theme::TextSecondary, stick);
         } else if (token.empty()) { // the analog directions the stick drives
             UI::DrawPadGlyph(draw, center, c.glyph_h, actions[index].glyph);
         } else { // an input that has no picture
             const std::string name = Upper(token);
             const ImVec2 extent = font->CalcTextSizeA(15.0f * S, FLT_MAX, 0.0f, name.c_str());
-            draw->AddText(font, 15.0f * S, center - extent * 0.5f, Theme::GoldLight, name.c_str());
+            draw->AddText(font, 15.0f * S, center - extent * 0.5f, Theme::Text, name.c_str());
         }
     }
 }
@@ -486,7 +486,7 @@ Act Screen::DrawPage(const Layout& L, ImDrawList* list, ImFont* font) {
                 const float text_width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, column.name).x;
                 const float fit = std::min(1.0f, (column.max - column.min - 4.0f * S) / text_width);
                 draw->AddText(font, size * fit, {(column.min + column.max - text_width * fit) * 0.5f, pos.y},
-                              Theme::GoldBronze, column.name);
+                              Theme::Highlight, column.name);
             }
         }
         for (int i = 0; i < action_count; ++i) ControlRow(i, font);
@@ -513,11 +513,11 @@ void Screen::DrawControlsPane(const Layout& L, ImDrawList* list, ImFont* font) {
     const float body = std::max(17.0f, 1.24f * L.cqw);
     auto* text_font = UI::g_font_body ? UI::g_font_body : font;
     float y = DrawPaneTitle(L, list, font, Tr("Reassign controls"));
-    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted,
+    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextSecondary,
                  Tr("Select an action, then press the controller/keyboard/mouse key you want to map."));
-    y = WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextMuted,
+    y = WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextSecondary,
                  Tr("Evade: press it while moving to roll that way, like a flick of the right stick. With no direction held, Kratos rolls back."));
-    WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextMuted,
+    WrapText(list, text_font, body, {L.right_x, y + body * 0.6f}, L.right_w, Theme::TextSecondary,
              Tr("Shortcuts: F10 shows the frame rate, F11 switches full screen, F8 reloads the controls and Ctrl + Shift + End quits."));
 }
 
@@ -526,11 +526,11 @@ Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const 
     auto* text_font = UI::g_font_body ? UI::g_font_body : font;
     const float body = std::max(17.0f, 1.24f * L.cqw);
     float y = DrawPaneTitle(L, list, font, Tr(tool.name));
-    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextMuted, Tr(tool.text));
+    y = WrapText(list, text_font, body, {L.right_x, y}, L.right_w, Theme::TextSecondary, Tr(tool.text));
 
     const float gap = body * 0.8f;
     y += gap;
-    list->AddLine({L.right_x, y}, {L.right_edge, y}, Fade(Theme::GoldBronze, 0.23f), S);
+    list->AddLine({L.right_x, y}, {L.right_edge, y}, Fade(Theme::Highlight, 0.23f), S);
     y += gap;
 
     const char* label = Tr(tool.action == Act::Compile && compile_scheduled  ? "Compilation scheduled"
@@ -544,14 +544,14 @@ Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const 
     bool hovered = false, held = false, pressed = false;
     if (available && ItemAdd(button, id, nullptr, ImGuiItemFlags_NoNav))
         pressed = ButtonBehavior(button, id, &hovered, &held, ImGuiButtonFlags_NoNavFocus);
-    list->AddRectFilled(button.Min, button.Max, available ? (hovered || held ? Theme::BloodMid : Theme::BloodDeep) : Theme::BloodTrenchMid, 2.0f * S);
-    list->AddRect(button.Min, button.Max, Fade(Theme::GoldBronze, available ? 0.75f : 0.32f), 2.0f * S);
+    list->AddRectFilled(button.Min, button.Max, available ? (hovered || held ? Theme::CrimsonHover : Theme::Crimson) : Theme::Surface);
+    list->AddRect(button.Min, button.Max, Fade(Theme::Highlight, available ? 0.75f : 0.32f));
     if (width > button.GetWidth() - padding * 2.0f) size *= std::max(1.0f, button.GetWidth() - padding * 2.0f) / width;
     list->AddText(font, size, {button.Min.x + padding, button.Min.y + (height - size) * 0.5f},
-                  available ? Theme::GoldLight : Theme::TextMuted, label);
+                  available ? Theme::Text : Theme::TextSecondary, label);
 
     const char* note = tool_error == tool.action ? "Could not complete the action. Try again." : nullptr;
-    if (note) WrapText(list, text_font, body, {L.right_x, button.Max.y + gap}, L.right_w, Theme::TextMuted, Tr(note));
+    if (note) WrapText(list, text_font, body, {L.right_x, button.Max.y + gap}, L.right_w, Theme::TextSecondary, Tr(note));
     return pressed && armed ? tool.action : Act::None;
 }
 
@@ -559,7 +559,7 @@ Act Screen::DrawToolPane(const Layout& L, ImDrawList* list, ImFont* font, const 
 void Screen::DrawHeader(const Layout& L, ImDrawList* list, ImFont* font) {
     const float omega_r = std::max(16.0f, 1.4f * L.cqw), cy = L.pad_y + omega_r;
     const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * 2.1f);
-    UI::DrawOmegaSymbol(list, {L.pad_x + omega_r, cy}, omega_r, Theme::GoldBronze, pulse, true);
+    UI::DrawOmegaSymbol(list, {L.pad_x + omega_r, cy}, omega_r, Theme::Highlight, pulse, true);
 
     const float size = std::max(22.0f, 2.0f * L.cqw), x = L.pad_x + omega_r * 2.0f + 1.2f * L.cqw;
     const auto* title = "ReVulkan";
@@ -590,22 +590,22 @@ void Screen::DrawHeader(const Layout& L, ImDrawList* list, ImFont* font) {
     };
     float at = L.right_edge - nav_width * scale;
     const float fitted = size * scale;
-    ShadowText(list, font, fitted, {x, cy - fitted * 0.5f}, Theme::GoldLight, title);
+    ShadowText(list, font, fitted, {x, cy - fitted * 0.5f}, Theme::Text, title);
     shoulder_glyph(at + shoulder * 0.5f, false);
     at += shoulder + gap;
     for (int i = 0; i < tab_count; ++i) {
         const bool active = tab == i;
-        if (active) ShadowText(list, font, tab_size, {at, cy - tab_size * 0.5f}, Theme::GoldLight, names[i]);
-        else list->AddText(font, tab_size, {at, cy - tab_size * 0.5f}, Theme::TextMuted, names[i]);
+        if (active) ShadowText(list, font, tab_size, {at, cy - tab_size * 0.5f}, Theme::Text, names[i]);
+        else list->AddText(font, tab_size, {at, cy - tab_size * 0.5f}, Theme::TextSecondary, names[i]);
         const float width = widths[i] * scale;
-        if (active) list->AddLine({at, cy + tab_size * 0.62f}, {at + width, cy + tab_size * 0.62f}, Theme::GoldBronze, 2.0f);
+        if (active) list->AddLine({at, cy + tab_size * 0.62f}, {at + width, cy + tab_size * 0.62f}, Theme::Highlight, 2.0f);
         tab_rects[i] = ImRect{{at, cy - tab_size * 0.7f}, {at + width, cy + tab_size * 0.8f}};
         at += width + between;
     }
     shoulder_glyph(at - between + gap + shoulder * 0.5f, true);
 
     const float meander_y = L.pad_y + 3.4f * L.cqw;
-    UI::DrawGreekMeander(list, {L.pad_x, meander_y}, L.right_edge - L.pad_x, std::max(10.0f, 1.15f * L.cqw), Theme::GoldBronze, 1.8f);
+    UI::DrawGreekMeander(list, {L.pad_x, meander_y}, L.right_edge - L.pad_x, std::max(10.0f, 1.15f * L.cqw), Theme::Highlight, 1.8f);
 }
 
 // The buttons that work now, from the right edge inwards; while a button is awaited, what to press instead. Returns the
@@ -615,7 +615,7 @@ Act Screen::DrawFooter(const Layout& L, ImDrawList* list, ImFont* font) {
     if (capturing >= 0) {
         const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * 7.5f);
         const std::string message = fmt::format(fmt::runtime(Tr("Press a button or key for {} · Esc cancels")), Tr(actions[capturing].name));
-        list->AddText(font, size, {L.pad_x, L.footer_y - size * 0.55f}, Fade(Theme::GoldLight, 0.55f + 0.45f * pulse), message.c_str());
+        list->AddText(font, size, {L.pad_x, L.footer_y - size * 0.55f}, Fade(Theme::Text, 0.55f + 0.45f * pulse), message.c_str());
         return Act::None;
     }
     Hint hints[3];

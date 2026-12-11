@@ -50,12 +50,12 @@ public:
         const ImVec2 lo{std::round(0.8f * u), std::round(0.8f * u)};
         const ImVec2 hi{std::round(lo.x + std::max(big_size.x, small_size.x) + 2.0f * pad), std::round(lo.y + big_size.y + small_size.y + 2.0f * pad)};
         list->AddRectFilled(lo, hi, IM_COL32(5, 1, 1, 170), 3.0f);
-        list->AddRectFilled(lo, {lo.x + std::max(2.0f, 0.12f * u), hi.y}, UI::Theme::GoldBronze);
+        list->AddRectFilled(lo, {lo.x + std::max(2.0f, 0.12f * u), hi.y}, UI::Theme::Highlight);
         // Green at the selected rate or near it, gold a little below, red well below.
-        const ImU32 color = fps >= target * 0.95 ? IM_COL32(150, 220, 120, 255) : fps >= target * 0.75 ? UI::Theme::GoldLight : IM_COL32(242, 110, 100, 255);
+        const ImU32 color = fps >= target * 0.95 ? IM_COL32(150, 220, 120, 255) : fps >= target * 0.75 ? UI::Theme::Text : IM_COL32(242, 110, 100, 255);
         list->AddText(font, big_px, {lo.x + pad + 1.0f, lo.y + pad + 1.0f}, IM_COL32(0, 0, 0, 200), big);
         list->AddText(font, big_px, {lo.x + pad, lo.y + pad}, color, big);
-        list->AddText(font, small_px, {lo.x + pad, lo.y + pad + big_size.y}, UI::Theme::TextMuted, small);
+        list->AddText(font, small_px, {lo.x + pad, lo.y + pad + big_size.y}, UI::Theme::TextSecondary, small);
     }
 
     double target = 60.0;

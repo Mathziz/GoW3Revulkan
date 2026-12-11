@@ -200,19 +200,19 @@ private:
         constexpr const char* kWordmark = "GOW3ReVulkan";
         const float wordmark_x = (W - calc_w(wordmark_size, kWordmark)) * 0.5f;
         const float shadow = std::max(1.5f, 0.14f * cqw);
-        list->AddText(font, wordmark_size, {wordmark_x + shadow, wordmark_y + shadow}, UI::Theme::BloodMid, kWordmark);
-        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::GoldLight, kWordmark);
-        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::GoldBronze, 1.4f);
+        list->AddText(font, wordmark_size, {wordmark_x + shadow, wordmark_y + shadow}, UI::Theme::Crimson, kWordmark);
+        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::Text, kWordmark);
+        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::Highlight, 1.4f);
         const char* subtitle = StartupTr("Compiling shaders");
-        list->AddText(font, subtitle_size, {(W - calc_w(subtitle_size, subtitle)) * 0.5f, subtitle_y}, UI::Theme::GoldMuted, subtitle);
+        list->AddText(font, subtitle_size, {(W - calc_w(subtitle_size, subtitle)) * 0.5f, subtitle_y}, UI::Theme::TextSecondary, subtitle);
 
         // The stage on the left, its count (pipelines in stage V) on the right, on one baseline.
-        list->AddText(body, small_size, {col_left, subrow_y + count_size - small_size}, UI::Theme::TextMain, stage_label);
+        list->AddText(body, small_size, {col_left, subrow_y + count_size - small_size}, UI::Theme::Text, stage_label);
         if (count_text[0])
-            list->AddText(body, count_size, {col_left + col_w - body_w(count_size, count_text), subrow_y}, UI::Theme::GoldLight, count_text);
+            list->AddText(body, count_size, {col_left + col_w - body_w(count_size, count_text), subrow_y}, UI::Theme::Text, count_text);
 
         list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + col_w, bar_bot},
-            UI::Theme::BloodTrenchDark, UI::Theme::BloodTrenchDark, UI::Theme::BloodTrenchMid, UI::Theme::BloodTrenchMid);
+            UI::Theme::Basalt, UI::Theme::Basalt, UI::Theme::Surface, UI::Theme::Surface);
         const float time_val = static_cast<float>(ImGui::GetTime());
         const float fill_w = std::clamp(col_w * shown, 0.0f, col_w);
         if (indeterminate) {
@@ -220,10 +220,10 @@ private:
             const float from = col_left - segment + t * (col_w + segment);
             const float left = std::max(col_left, from), right = std::min(col_left + col_w, from + segment);
             if (right > left)
-                list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, UI::Theme::BloodCore, UI::Theme::BloodCore, UI::Theme::BloodDeep, UI::Theme::BloodDeep);
+                list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, UI::Theme::CrimsonHover, UI::Theme::CrimsonHover, UI::Theme::Crimson, UI::Theme::Crimson);
         } else if (fill_w > 1.0f) {
             list->AddRectFilledMultiColor({col_left, bar_top}, {col_left + fill_w, bar_bot},
-                UI::Theme::BloodCore, UI::Theme::BloodCore, UI::Theme::BloodDeep, UI::Theme::BloodDeep);
+                UI::Theme::CrimsonHover, UI::Theme::CrimsonHover, UI::Theme::Crimson, UI::Theme::Crimson);
 
             const float reference_radius = std::max(bar_h * 1.1f, col_w * 0.035f);
             const float glow_radius = reference_radius * 2.125f;
@@ -246,12 +246,12 @@ private:
                 list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, g0, g1, g1, g0);
             }
             // A gold edge where the work is.
-            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::GoldLight);
+            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::Text);
         }
-        list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::GoldBronze, 1.0f, 0, 1.5f);
+        list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::Highlight, 1.0f, 0, 1.5f);
 
         // Below the bar: the estimate for the stage, or what it is doing.
-        list->AddText(body, eta_size, {(W - body_w(eta_size, status)) * 0.5f, y_eta}, UI::Theme::TextMain, status);
+        list->AddText(body, eta_size, {(W - body_w(eta_size, status)) * 0.5f, y_eta}, UI::Theme::Text, status);
 
         if (stage != Phase::Finalizing) DrawSkip(list, size, cqw, y_eta + eta_size * 0.5f, small_size);
     }
@@ -282,10 +282,10 @@ private:
         if (hold > 0.0f) {
             constexpr float start = -1.5707963f;  // the top, filling clockwise
             list->PathArcTo(center, ring, start, start + 6.2831853f * hold, 48);
-            list->PathStroke(UI::Theme::GoldLight, 0, thickness);
+            list->PathStroke(UI::Theme::Text, 0, thickness);
         }
         UI::DrawHint(list, center.x - glyph_w * 0.5f, center.y, radius, UI::PS4Symbol::Circle, nullptr, font, label_size);
-        list->AddText(font, label_size, {center.x + ring + gap, center_y - label_size * 0.55f}, UI::Theme::GoldLight, label);
+        list->AddText(font, label_size, {center.x + ring + gap, center_y - label_size * 0.55f}, UI::Theme::Text, label);
     }
 
     bool logos, removed{};

@@ -18,20 +18,25 @@ inline ImFont* g_font_body = nullptr;
 inline ImFont* g_font_pad = nullptr;
 
 namespace Theme {
-    constexpr ImU32 GoldBronze      = IM_COL32(201, 158, 75, 255);       // #c99e4b
-    constexpr ImU32 GoldLight       = IM_COL32(254, 243, 199, 255);      // #fef3c7
-    constexpr ImU32 GoldMuted       = IM_COL32(168, 138, 77, 255);       // #a88a4d
-    constexpr ImU32 GoldVein        = IM_COL32(201, 158, 75, 14);        // 5.5% opacity marble vein
+    // The one palette of the port's own screens (shader build, F1, save dialog, toasts): dark stone, aged gold and Spartan
+    // crimson, as in the game's menus.
+    constexpr ImU32 Basalt          = IM_COL32(14, 13, 12, 255);         // #0e0d0c screen background
+    constexpr ImU32 WindowBg        = IM_COL32(20, 18, 16, 240);         // #141210 at 0.94: windows and modals
+    constexpr ImU32 Surface         = IM_COL32(30, 27, 24, 255);         // #1e1b18 buttons and inputs at rest
+    constexpr ImU32 SurfaceHover    = IM_COL32(42, 37, 32, 255);         // #2a2520
+    constexpr ImU32 SurfaceActive   = IM_COL32(53, 46, 39, 255);         // #352e27
 
-    constexpr ImU32 BloodCore       = IM_COL32(239, 68, 68, 255);        // #ef4444
-    constexpr ImU32 BloodMid        = IM_COL32(185, 28, 28, 255);        // #b91c1c
-    constexpr ImU32 BloodDeep       = IM_COL32(80, 7, 7, 255);           // #500707
-    constexpr ImU32 BloodTrenchDark = IM_COL32(13, 3, 3, 255);           // #0d0303
-    constexpr ImU32 BloodTrenchMid  = IM_COL32(30, 7, 5, 255);           // #1e0705
+    constexpr ImU32 Border          = IM_COL32(140, 109, 70, 255);       // #8c6d46 main 1 px borders
+    constexpr ImU32 Divider         = IM_COL32(89, 69, 44, 255);         // #59452c inner separators
 
-    constexpr ImU32 ObsidianBg      = IM_COL32(5, 1, 1, 255);             // #050101
-    constexpr ImU32 TextMain        = IM_COL32(245, 238, 220, 255);       // #f5eedc
-    constexpr ImU32 TextMuted       = IM_COL32(156, 145, 131, 255);       // #9c9183
+    constexpr ImU32 Crimson         = IM_COL32(143, 29, 29, 255);        // #8f1d1d selection and progress base
+    constexpr ImU32 CrimsonHover    = IM_COL32(181, 38, 38, 255);        // #b52626 hover and active fill
+    constexpr ImU32 Highlight       = IM_COL32(200, 162, 106, 255);      // #c8a26a edge of a selection or a fill
+    constexpr ImU32 HighlightVein   = IM_COL32(200, 162, 106, 14);       // 5.5% opacity marble vein
+
+    constexpr ImU32 Text            = IM_COL32(234, 226, 211, 255);      // #eae2d3
+    constexpr ImU32 TextSecondary   = IM_COL32(163, 152, 135, 255);      // #a39887
+    constexpr ImU32 TextDisabled    = IM_COL32(110, 101, 89, 255);       // #6e6559
 
     constexpr ImU32 PS4Blue         = IM_COL32(93, 151, 245, 255);        // #5d97f5 Cross
     constexpr ImU32 PS4Red          = IM_COL32(242, 90, 90, 255);         // #f25a5a Circle
@@ -39,10 +44,82 @@ namespace Theme {
     constexpr ImU32 PS4Green        = IM_COL32(94, 204, 160, 255);        // #5eCCa0 Triangle
     constexpr ImU32 PS4BtnBg        = IM_COL32(21, 21, 26, 255);          // #15151a
     constexpr ImU32 PS4BtnBorder    = IM_COL32(54, 54, 68, 255);          // #363644
+
+    // ImGui's own widgets in the same palette, with square corners and 1 px borders like carved stone.
+    inline void Apply(ImGuiStyle& style) {
+        const auto color = [](ImU32 value) { return ImGui::ColorConvertU32ToFloat4(value); };
+        ImVec4* c = style.Colors;
+        c[ImGuiCol_Text] = color(Text);
+        c[ImGuiCol_TextDisabled] = color(TextDisabled);
+        c[ImGuiCol_WindowBg] = color(WindowBg);
+        c[ImGuiCol_ChildBg] = color(0);
+        c[ImGuiCol_PopupBg] = color(WindowBg);
+        c[ImGuiCol_Border] = color(Border);
+        c[ImGuiCol_BorderShadow] = color(0);
+        c[ImGuiCol_FrameBg] = color(Surface);
+        c[ImGuiCol_FrameBgHovered] = color(SurfaceHover);
+        c[ImGuiCol_FrameBgActive] = color(SurfaceActive);
+        c[ImGuiCol_TitleBg] = color(Surface);
+        c[ImGuiCol_TitleBgActive] = color(SurfaceHover);
+        c[ImGuiCol_TitleBgCollapsed] = color(Surface);
+        c[ImGuiCol_MenuBarBg] = color(Surface);
+        c[ImGuiCol_ScrollbarBg] = color(Basalt);
+        c[ImGuiCol_ScrollbarGrab] = color(Border);
+        c[ImGuiCol_ScrollbarGrabHovered] = color(Highlight);
+        c[ImGuiCol_ScrollbarGrabActive] = color(Highlight);
+        c[ImGuiCol_CheckMark] = color(Highlight);
+        c[ImGuiCol_CheckboxSelectedBg] = color(Crimson);
+        c[ImGuiCol_SliderGrab] = color(Crimson);
+        c[ImGuiCol_SliderGrabActive] = color(CrimsonHover);
+        c[ImGuiCol_Button] = color(Surface);
+        c[ImGuiCol_ButtonHovered] = color(SurfaceHover);
+        c[ImGuiCol_ButtonActive] = color(SurfaceActive);
+        c[ImGuiCol_Header] = color(Crimson);
+        c[ImGuiCol_HeaderHovered] = color(CrimsonHover);
+        c[ImGuiCol_HeaderActive] = color(CrimsonHover);
+        c[ImGuiCol_Separator] = color(Divider);
+        c[ImGuiCol_SeparatorHovered] = color(Border);
+        c[ImGuiCol_SeparatorActive] = color(Highlight);
+        c[ImGuiCol_ResizeGrip] = color(Divider);
+        c[ImGuiCol_ResizeGripHovered] = color(Border);
+        c[ImGuiCol_ResizeGripActive] = color(Highlight);
+        c[ImGuiCol_InputTextCursor] = color(Text);
+        c[ImGuiCol_TabHovered] = color(CrimsonHover);
+        c[ImGuiCol_Tab] = color(Surface);
+        c[ImGuiCol_TabSelected] = color(Crimson);
+        c[ImGuiCol_TabSelectedOverline] = color(Highlight);
+        c[ImGuiCol_TabDimmed] = color(Surface);
+        c[ImGuiCol_TabDimmedSelected] = color(SurfaceHover);
+        c[ImGuiCol_TabDimmedSelectedOverline] = color(Border);
+        c[ImGuiCol_DockingPreview] = color(Crimson);
+        c[ImGuiCol_DockingEmptyBg] = color(Basalt);
+        c[ImGuiCol_PlotLines] = color(Highlight);
+        c[ImGuiCol_PlotLinesHovered] = color(CrimsonHover);
+        c[ImGuiCol_PlotHistogram] = color(Crimson);
+        c[ImGuiCol_PlotHistogramHovered] = color(CrimsonHover);
+        c[ImGuiCol_TableHeaderBg] = color(Surface);
+        c[ImGuiCol_TableBorderStrong] = color(Border);
+        c[ImGuiCol_TableBorderLight] = color(Divider);
+        c[ImGuiCol_TableRowBg] = color(0);
+        c[ImGuiCol_TableRowBgAlt] = color(Surface);
+        c[ImGuiCol_TextLink] = color(Highlight);
+        c[ImGuiCol_TextSelectedBg] = color(Crimson);
+        c[ImGuiCol_TreeLines] = color(Divider);
+        c[ImGuiCol_DragDropTarget] = color(Highlight);
+        c[ImGuiCol_DragDropTargetBg] = color(Surface);
+        c[ImGuiCol_UnsavedMarker] = color(Highlight);
+        c[ImGuiCol_NavCursor] = color(Highlight);
+        c[ImGuiCol_NavWindowingHighlight] = color(Text);
+        c[ImGuiCol_NavWindowingDimBg] = color(IM_COL32(14, 13, 12, 160));
+        c[ImGuiCol_ModalWindowDimBg] = color(IM_COL32(14, 13, 12, 160));
+        style.WindowRounding = style.ChildRounding = style.PopupRounding = style.FrameRounding = 0.0f;
+        style.ScrollbarRounding = style.GrabRounding = style.TabRounding = 0.0f;
+        style.WindowBorderSize = style.ChildBorderSize = style.PopupBorderSize = style.FrameBorderSize = 1.0f;
+    }
 }
 
 // Draw true continuous Greek meander ribbon (uniform spacing, zero overlap, zero gaps)
-inline void DrawGreekMeander(ImDrawList* list, ImVec2 pos, float width, float height, ImU32 color = Theme::GoldBronze, float thickness = 1.8f) {
+inline void DrawGreekMeander(ImDrawList* list, ImVec2 pos, float width, float height, ImU32 color = Theme::Highlight, float thickness = 1.8f) {
     if (width <= 0.0f || height <= 0.0f) return;
     const float S = height / 4.0f;
     const float unit_w = 5.0f * S;
@@ -110,7 +187,7 @@ inline void DrawSoftGlow(ImDrawList* list, ImVec2 center, float radius, ImU32 rg
     }
 }
 
-inline void DrawOmegaSymbol(ImDrawList* list, ImVec2 center, float radius, ImU32 color = Theme::GoldBronze, float pulse = 0.5f, bool with_glow = true) {
+inline void DrawOmegaSymbol(ImDrawList* list, ImVec2 center, float radius, ImU32 color = Theme::Highlight, float pulse = 0.5f, bool with_glow = true) {
     if (radius <= 0.0f) return;
 
     if (with_glow) {
@@ -216,30 +293,30 @@ inline void DrawKeyCap(ImDrawList* list, ImVec2 c, float h, const char* label, I
     if (arrowed) {
         const float half = h * 0.24f, head = h * 0.24f;
         const ImVec2 normal{-arrow.y, arrow.x}, tip = mid + arrow * half;
-        list->AddLine(mid - arrow * half, tip - arrow * (head * 0.5f), Theme::GoldLight, std::max(1.6f, h * 0.08f));
-        list->AddTriangleFilled(tip, tip - arrow * head + normal * (head * 0.62f), tip - arrow * head - normal * (head * 0.62f), Theme::GoldLight);
+        list->AddLine(mid - arrow * half, tip - arrow * (head * 0.5f), Theme::Text, std::max(1.6f, h * 0.08f));
+        list->AddTriangleFilled(tip, tip - arrow * head + normal * (head * 0.62f), tip - arrow * head - normal * (head * 0.62f), Theme::Text);
         return;
     }
     float size = h * 0.46f;
     ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, label);
     if (extent.x > w - h * 0.3f) size *= (w - h * 0.3f) / extent.x, extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, label);
-    list->AddText(font, size, mid - extent * 0.5f, Theme::GoldLight, label);
+    list->AddText(font, size, mid - extent * 0.5f, Theme::Text, label);
 }
 
 // A mouse of height `h` with `button` lit (ImGuiMouseButton: left, right, middle; 3 the side button nearer the wrist).
 inline void DrawMouseGlyph(ImDrawList* list, ImVec2 c, float h, int button) {
     const float w = h * 0.66f, r = w * 0.5f, split = c.y - h * 0.08f, line = std::max(1.2f, h * 0.05f);
     const ImVec2 a{c.x - w * 0.5f, c.y - h * 0.5f}, b{c.x + w * 0.5f, c.y + h * 0.5f};
-    if (button == 3) list->AddRectFilled({a.x - w * 0.12f, c.y - h * 0.02f}, {a.x + 1.0f, c.y + h * 0.2f}, Theme::GoldLight, w * 0.05f);
+    if (button == 3) list->AddRectFilled({a.x - w * 0.12f, c.y - h * 0.02f}, {a.x + 1.0f, c.y + h * 0.2f}, Theme::Text, w * 0.05f);
     list->AddRectFilled(a, b, Theme::PS4BtnBg, r);
-    if (button == 0) list->AddRectFilled(a, {c.x, split}, Theme::GoldLight, r, ImDrawFlags_RoundCornersTopLeft);
-    if (button == 1) list->AddRectFilled({c.x, a.y}, {b.x, split}, Theme::GoldLight, r, ImDrawFlags_RoundCornersTopRight);
+    if (button == 0) list->AddRectFilled(a, {c.x, split}, Theme::Text, r, ImDrawFlags_RoundCornersTopLeft);
+    if (button == 1) list->AddRectFilled({c.x, a.y}, {b.x, split}, Theme::Text, r, ImDrawFlags_RoundCornersTopRight);
     list->AddRect(a, b, Theme::PS4BtnBorder, r, 0, 1.5f);
     list->AddLine({a.x, split}, {b.x, split}, Theme::PS4BtnBorder, line);
     list->AddLine({c.x, a.y}, {c.x, split}, Theme::PS4BtnBorder, line);
     const ImVec2 wa{c.x - w * 0.1f, a.y + h * 0.12f}, wb{c.x + w * 0.1f, a.y + h * 0.3f};  // the wheel
-    list->AddRectFilled(wa, wb, button == 2 ? Theme::GoldLight : Theme::PS4BtnBg, w * 0.1f);
-    list->AddRect(wa, wb, button == 2 ? Theme::GoldLight : Theme::GoldMuted, w * 0.1f, 0, line);
+    list->AddRectFilled(wa, wb, button == 2 ? Theme::Text : Theme::PS4BtnBg, w * 0.1f);
+    list->AddRect(wa, wb, button == 2 ? Theme::Text : Theme::Border, w * 0.1f, 0, line);
 }
 
 // A prompt: the gamepad button of radius `radius`, or with the keyboard and mouse the key that does the same in every
@@ -253,7 +330,7 @@ inline float HintGlyphWidth(PS4Symbol symbol, float radius, ImFont* font) {
 inline float HintWidth(PS4Symbol symbol, float radius, const char* label, ImFont* font, float size) {
     return HintGlyphWidth(symbol, radius, font) + (label && *label ? size * 0.55f + font->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x : 0.0f);
 }
-inline void DrawHint(ImDrawList* list, float left, float y, float radius, PS4Symbol symbol, const char* label, ImFont* font, float size, ImU32 color = Theme::GoldLight) {
+inline void DrawHint(ImDrawList* list, float left, float y, float radius, PS4Symbol symbol, const char* label, ImFont* font, float size, ImU32 color = Theme::Text) {
     const bool gamepad = ImGui::Core::GamepadPrompts();
     const float w = gamepad ? radius * 2.0f : KeyCapWidth(KeyOf(symbol), radius * 1.7f, font);
     if (gamepad) DrawPadFaceButton(list, {left + radius, y}, radius, symbol);
@@ -265,17 +342,17 @@ inline ImU32 Fade(ImU32 color, float alpha) {
     return (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(static_cast<float>(color >> IM_COL32_A_SHIFT) * std::clamp(alpha, 0.0f, 1.0f)) << IM_COL32_A_SHIFT);
 }
 
-// The card of a list row: a resting basalt slab that becomes the blood-red focused card as t goes from 0 to 1.
-inline void DrawFocusCard(ImDrawList* draw, ImVec2 min, ImVec2 max, float t, float S) {
-    draw->AddRectFilled(min, max, Fade(IM_COL32(18, 10, 8, 160), 1.0f - t), 3.0f * S);
-    draw->AddRect(min, max, Fade(IM_COL32(201, 158, 75, 45), 1.0f - t), 3.0f * S, 0, 1.0f);
-    draw->AddLine({min.x + 1.0f, min.y + 1.5f}, {min.x + 1.0f, max.y - 1.5f}, Fade(IM_COL32(201, 158, 75, 85), 1.0f - t), 2.5f);
+// The card of a list row: a resting basalt slab that becomes the crimson focused card as t goes from 0 to 1.
+inline void DrawFocusCard(ImDrawList* draw, ImVec2 min, ImVec2 max, float t) {
+    draw->AddRectFilled(min, max, Fade(Theme::Surface, 1.0f - t));
+    draw->AddRect(min, max, Fade(Theme::Divider, 1.0f - t), 0.0f, 0, 1.0f);
+    draw->AddLine({min.x + 1.0f, min.y + 1.5f}, {min.x + 1.0f, max.y - 1.5f}, Fade(Theme::Border, 1.0f - t), 2.5f);
     if (t <= 0.0f) return;
-    draw->AddRectFilledMultiColor(min, max, Fade(IM_COL32(163, 22, 16, 235), t), Fade(IM_COL32(75, 12, 10, 190), t),
-                                  Fade(IM_COL32(40, 6, 6, 120), t), Fade(IM_COL32(115, 17, 14, 220), t));
-    draw->AddRect(min, max, Fade(Theme::GoldBronze, t), 3.0f * S, 0, 1.8f);
-    draw->AddLine({min.x + 1.0f, min.y + 1.5f}, {min.x + 1.0f, max.y - 1.5f}, Fade(Theme::GoldLight, t), 4.5f);
-    draw->AddRect(min - ImVec2{2, 2}, max + ImVec2{2, 2}, Fade(IM_COL32(185, 28, 28, 75), t), 4.0f * S, 0, 2.0f);
+    draw->AddRectFilledMultiColor(min, max, Fade(Theme::CrimsonHover, t), Fade(Theme::Crimson, t), Fade(Theme::Crimson, t),
+                                  Fade(Theme::CrimsonHover, t));
+    draw->AddRect(min, max, Fade(Theme::Highlight, t), 0.0f, 0, 1.8f);
+    draw->AddLine({min.x + 1.0f, min.y + 1.5f}, {min.x + 1.0f, max.y - 1.5f}, Fade(Theme::Text, t), 4.5f);
+    draw->AddRect(min - ImVec2{2, 2}, max + ImVec2{2, 2}, Fade(Theme::CrimsonHover, 0.3f * t), 0.0f, 0, 2.0f);
 }
 
 // The other controller inputs, drawn like the face buttons. `h` is the height; the shoulder, options and touchpad buttons are
@@ -303,7 +380,7 @@ inline void DrawPadGlyph(ImDrawList* list, ImVec2 c, float h, PadGlyph glyph) {
         const ImVec2 min{std::min(first.X0, first.AdvanceX + second->X0), std::min(first.Y0, second->Y0)};
         const ImVec2 max{std::max(first.X1, first.AdvanceX + second->X1), std::max(first.Y1, second->Y1)};
         const ImVec2 origin = c - (min + max) * (0.5f * size / baked->Size);
-        list->AddText(g_font_pad, size, {std::round(origin.x), std::round(origin.y)}, Theme::GoldLight, text);
+        list->AddText(g_font_pad, size, {std::round(origin.x), std::round(origin.y)}, Theme::Text, text);
     };
     const auto body = [&](float w, float height) { // the rounded button body
         const ImVec2 a{c.x - w * 0.5f, c.y - height * 0.5f}, b{c.x + w * 0.5f, c.y + height * 0.5f};
@@ -314,7 +391,7 @@ inline void DrawPadGlyph(ImDrawList* list, ImVec2 c, float h, PadGlyph glyph) {
     };
     const auto triangle = [&](ImVec2 dir, float tip, float base, float half) { // points along dir
         const ImVec2 side{-dir.y, dir.x};
-        list->AddTriangleFilled(c + dir * tip, c + dir * base + side * half, c + dir * base - side * half, Theme::GoldLight);
+        list->AddTriangleFilled(c + dir * tip, c + dir * base + side * half, c + dir * base - side * half, Theme::Text);
     };
     const float line = std::max(1.5f, h * 0.07f);
     switch (glyph) {
@@ -335,17 +412,17 @@ inline void DrawPadGlyph(ImDrawList* list, ImVec2 c, float h, PadGlyph glyph) {
     }
     case PadGlyph::Options:
         body(h * 1.5f, h * 0.64f);
-        for (int k = -1; k <= 1; ++k) list->AddLine({c.x - h * 0.22f, c.y + k * h * 0.13f}, {c.x + h * 0.22f, c.y + k * h * 0.13f}, Theme::GoldLight, line);
+        for (int k = -1; k <= 1; ++k) list->AddLine({c.x - h * 0.22f, c.y + k * h * 0.13f}, {c.x + h * 0.22f, c.y + k * h * 0.13f}, Theme::Text, line);
         return;
     case PadGlyph::Touchpad: {
         const ImVec2 a = body(h * 2.1f, h * 0.82f);
         if (ps) {
-            list->AddLine({c.x - h * 0.5f, a.y + h * 0.2f}, {c.x + h * 0.5f, a.y + h * 0.2f}, Theme::TextMuted, line);
+            list->AddLine({c.x - h * 0.5f, a.y + h * 0.2f}, {c.x + h * 0.5f, a.y + h * 0.2f}, Theme::TextSecondary, line);
         } else {
             const ImVec2 half{h * 0.19f, h * 0.14f}, offset{h * 0.10f, h * 0.07f};
-            list->AddRect(c - offset - half, c - offset + half, Theme::GoldLight, 0.0f, 0, line);
+            list->AddRect(c - offset - half, c - offset + half, Theme::Text, 0.0f, 0, line);
             list->AddRectFilled(c + offset - half, c + offset + half, Theme::PS4BtnBg);
-            list->AddRect(c + offset - half, c + offset + half, Theme::GoldLight, 0.0f, 0, line);
+            list->AddRect(c + offset - half, c + offset + half, Theme::Text, 0.0f, 0, line);
         }
         return;
     }
@@ -371,7 +448,7 @@ inline void DrawPadGlyph(ImDrawList* list, ImVec2 c, float h, PadGlyph glyph) {
 // Draw refined dark basalt background with warm crimson radial underglow and subtle golden marble veins
 inline void DrawBasaltBackground(ImDrawList* list, ImVec2 pos, ImVec2 size) {
     // 1. Base Obsidian
-    list->AddRectFilled(pos, pos + size, Theme::ObsidianBg);
+    list->AddRectFilled(pos, pos + size, Theme::Basalt);
 
     // 2. Radial Crimson Underglow
     const ImVec2 center{pos.x + size.x * 0.35f, pos.y + size.y * 0.45f};
@@ -381,7 +458,7 @@ inline void DrawBasaltBackground(ImDrawList* list, ImVec2 pos, ImVec2 size) {
     // Drawn every frame of the startup screen: the points stay on the stack.
     auto draw_vein = [&](std::initializer_list<ImVec2> pts) {
         if (pts.size() > 1) {
-            list->AddPolyline(pts.begin(), static_cast<int>(pts.size()), Theme::GoldVein, 0, 1.3f);
+            list->AddPolyline(pts.begin(), static_cast<int>(pts.size()), Theme::HighlightVein, 0, 1.3f);
         }
     };
 

@@ -76,29 +76,29 @@ public:
         const float h = std::max(2.0f * box, text_h) + 1.0f * u;
         const ImVec2 lo{std::round(1.6f * u), std::round(size.y - 1.6f * u - h)}, hi{std::round(lo.x + w), std::round(lo.y + h)};
 
-        list->AddRectFilled(lo, hi, Faded(UI::Theme::ObsidianBg, alpha * 220 / 255));
-        list->AddRect(lo, hi, Faded(UI::Theme::GoldBronze, alpha * 140 / 255), 0.0f, border);
-        list->AddRectFilled(lo, {lo.x + bar, hi.y}, Faded(UI::Theme::GoldBronze, alpha));
+        list->AddRectFilled(lo, hi, Faded(UI::Theme::Basalt, alpha * 220 / 255));
+        list->AddRect(lo, hi, Faded(UI::Theme::Highlight, alpha * 140 / 255), 0.0f, border);
+        list->AddRectFilled(lo, {lo.x + bar, hi.y}, Faded(UI::Theme::Highlight, alpha));
 
         // The spinner: a faint ring (0.8 of its square) with a 250° arc turning on it; once saved, the whole ring and a check.
         const ImVec2 c{lo.x + bar + 0.7f * u + box, (lo.y + hi.y) * 0.5f};
         const float r = 0.8f * box;
         if (!done) {
-            list->AddCircle(c, r, Faded(UI::Theme::GoldBronze, alpha * 50 / 255), 48, stroke);
+            list->AddCircle(c, r, Faded(UI::Theme::Highlight, alpha * 50 / 255), 48, stroke);
             const float start = float(turns - std::floor(turns)) * kTau - kTau / 4;
             list->PathArcTo(c, r, start, start + kArc * kTau, 40);
-            list->PathStroke(Faded(UI::Theme::GoldBronze, alpha), stroke);
+            list->PathStroke(Faded(UI::Theme::Highlight, alpha), stroke);
         } else {
-            list->AddCircle(c, r, Faded(UI::Theme::GoldBronze, alpha), 48, stroke);
+            list->AddCircle(c, r, Faded(UI::Theme::Highlight, alpha), 48, stroke);
             const float s = box / 50.0f;  // the check's points on a 100-unit square
             const ImVec2 check[]{{c.x - 19 * s, c.y + 2 * s}, {c.x - 6 * s, c.y + 15 * s}, {c.x + 19 * s, c.y - 13 * s}};
-            list->AddPolyline(check, 3, Faded(UI::Theme::GoldLight, alpha), stroke * 1.15f);
+            list->AddPolyline(check, 3, Faded(UI::Theme::Text, alpha), stroke * 1.15f);
         }
 
         const float x = c.x + box + gap, y = std::round(c.y - text_h * 0.5f);
         list->AddText(font, title_px, {x + 1.0f, y + 1.5f}, Faded(IM_COL32(0, 0, 0, 220), alpha), title);
-        list->AddText(font, title_px, {x, y}, Faded(UI::Theme::GoldLight, alpha), title);
-        list->AddText(body, note_px, {x, y + title_size.y + lead}, Faded(UI::Theme::TextMuted, alpha), note);
+        list->AddText(font, title_px, {x, y}, Faded(UI::Theme::Text, alpha), title);
+        list->AddText(body, note_px, {x, y + title_size.y + lead}, Faded(UI::Theme::TextSecondary, alpha), note);
     }
 };
 Layer layer;

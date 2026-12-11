@@ -46,14 +46,14 @@ public:
         const float omega_r = std::max(16.0f, 2.0f * cqw);
         float y = size.y * 0.5f - 12.0f * cqw;
         const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * 2.1f);
-        UI::DrawOmegaSymbol(list, {size.x * 0.5f, y + omega_r}, omega_r, UI::Theme::GoldBronze, pulse, true);
+        UI::DrawOmegaSymbol(list, {size.x * 0.5f, y + omega_r}, omega_r, UI::Theme::Highlight, pulse, true);
         y += omega_r * 2.0f + 2.0f * cqw;
-        y += centered(font, title_size, y, UI::Theme::GoldLight, content.title, true) + 2.2f * cqw;
-        y += centered(content.step_layout ? body : font, ask_size, y, UI::Theme::TextMain, content.question) + 1.8f * cqw;
+        y += centered(font, title_size, y, UI::Theme::Text, content.title, true) + 2.2f * cqw;
+        y += centered(content.step_layout ? body : font, ask_size, y, UI::Theme::Text, content.question) + 1.8f * cqw;
         const float notes_top = y;
         for (const auto& note : content.notes) {
             if (note.empty()) continue;
-            y += centered(body, note_size, y, UI::Theme::TextMuted, note) + 0.5f * note_size;
+            y += centered(body, note_size, y, UI::Theme::TextSecondary, note) + 0.5f * note_size;
         }
         if (content.step_layout) y = std::max(y, notes_top + content.notes.size() * 1.5f * note_size);
         y += (content.step_layout ? 2.5f : 4.0f) * cqw - note_size * 0.5f;
@@ -98,7 +98,7 @@ public:
                 const float text = font->CalcTextSizeA(label_size, FLT_MAX, 0.0f, b.label).x;
                 const float label_y = y + radius * 2.0f + 0.35f * label_size, half = std::max(key, text) * 0.5f;
                 UI::DrawHint(list, center - key * 0.5f, y + radius, radius, b.symbol, nullptr, font, label_size);
-                list->AddText(font, label_size, {center - text * 0.5f, label_y}, UI::Theme::GoldLight, b.label);
+                list->AddText(font, label_size, {center - text * 0.5f, label_y}, UI::Theme::Text, b.label);
                 rect = {{center - half, y}, {center + half, label_y + label_size}};
             } else {
                 UI::DrawHint(list, x, y + radius, radius, b.symbol, b.label, font, label_size);
@@ -112,7 +112,7 @@ public:
                 chosen = b.result;
             if (focused) {
                 rect.Expand(label_size * 0.3f);
-                list->AddRect(rect.Min, rect.Max, UI::Fade(UI::Theme::GoldBronze, 0.65f), label_size * 0.15f);
+                list->AddRect(rect.Min, rect.Max, UI::Fade(UI::Theme::Highlight, 0.65f), label_size * 0.15f);
             }
             x += widths[i] + gap;
         }
