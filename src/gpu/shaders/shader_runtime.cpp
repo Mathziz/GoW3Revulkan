@@ -649,7 +649,7 @@ void Renderer::Impl::LoadPipelineCache() {
         return CreatePipelineCache({});
     // Read and unpacked a piece at a time: the startup screen follows the read, and the packed file is never held whole. The
     // unpacked bytes are the same whole buffer as before, so their hash (the header's, and the AOT check's stamp) is too.
-    constexpr size_t kPiece = 4u << 20;
+    constexpr size_t kPiece = 1u << 20;
     const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
     if (!dctx) return CreatePipelineCache({});
     std::vector<u8> piece(kPiece), raw(size_t(hdr.raw_size));
