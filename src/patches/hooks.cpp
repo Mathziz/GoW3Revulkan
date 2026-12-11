@@ -944,9 +944,11 @@ std::jthread drain_thread;
 namespace TitleMenu {
 constexpr u32 kQuitTarget = 0xffffff00, kFirstItemTarget = 0xfffffb00, kBeforeNewGameTarget = 0xfffffa00, kContinueTarget = 0xfffff900,
               kRefreshContinueTarget = 0xfffff800;
-// The pause options' settings page: entering it (the low bit set when the options were opened from the title), going back
-// from it, and its rows' moves and value changes (the row in bits 4 to 7; the low bits: 0 back, 1 forward, 2 Cross).
-constexpr u32 kPageTarget = 0xfffff700, kPageBackTarget = 0xfffff600, kMoveTarget = 0xfffd0000, kStepTarget = 0xfffe0000;
+// The pause options' pages (Display, Graphics, Extras): entering one (bit 0 set when the options were opened from the title,
+// bits 1 and 2 the page), going back from it, showing it again after the game's brightness menu, and its rows' moves and
+// value changes (the row in bits 4 to 7; the low bits: 0 back, 1 forward, 2 Cross).
+constexpr u32 kPageTarget = 0xfffff700, kPageBackTarget = 0xfffff600, kPageResumeTarget = 0xfffff500, kMoveTarget = 0xfffd0000,
+              kStepTarget = 0xfffe0000;
 constexpr u32 kMainShellSize = 0xc1e0, kRows = 10, kLabelSize = 96;
 constexpr u32 kResidentSize = 0x132fe, kBrightnessState = 0x193c;
 constexpr u32 kTurnOnState = 0xe4, kMainState = 0xf8, kNewGameState = 0x114, kLoadState = 0x148, kTreasuresState = 0x1c8;
@@ -960,11 +962,12 @@ constexpr const char* kMainLabels[kMainRows] = {
     "Continue", "[msg_A[8001]]", "[msg_A[8002]]", "[msg_A[8003]]", "[msg_A[8004]]", "[msg_A[4012]]",
 };
 constexpr char kSelectClip[] = "menuItem0Select";
-constexpr const char* kOptionsLabel = "PC Settings"; // the pause options' row, and the title of the page it opens
-// The page's texts are literals the host rewrites: the title, then each row's label, value with arrows and value without.
-constexpr u32 kPageRows = Settings::Page::kRows;
+constexpr const char* kGraphicsLabel = "Graphics", *kExtrasLabel = "Extras"; // the pause options' rows after the game's Display
+// The pages' texts are literals the host rewrites: the title, then each row's label, value with arrows and value without,
+// then the two options rows' labels.
+constexpr u32 kPageRows = Settings::Page::kRows, kPageCount = Settings::Page::kCount;
 constexpr u32 kTitleSlot = 0, kLabelSlot = 1, kFocusedSlot = kLabelSlot + kPageRows, kIdleSlot = kFocusedSlot + kPageRows,
-              kPageSlots = kIdleSlot + kPageRows;
+              kGraphicsSlot = kIdleSlot + kPageRows, kExtrasSlot = kGraphicsSlot + 1, kPageSlots = kExtrasSlot + 1;
 // String pool offsets (from the code base) already in the script.
 constexpr u32 kMainGroup = 0x8b5d, kVideosGroup = 0x8bfc, kHelpSelect = 0x973c, kHelpText = 0x974a; // the button help line: Select / Select + Back
 using InitFn = void(PS4_SYSV_ABI*)(u8*);
@@ -974,7 +977,8 @@ GotoFn original_goto;
 std::vector<u8> patched;
 std::vector<u8> patched_options;
 u32 main_labels_at{}, main_clips_at{}, main_initial_target{}, options_label_at{};
-u32 options_row{}, page_state{}, page_rows[kPageRows]{}; // the appended states of the pause options
+// The states of the pause options: the Display, Graphics and Extras rows (Display's is the game's), the pages and their rows.
+u32 option_rows[kPageCount]{}, page_states[kPageCount]{}, page_rows[kPageCount][kPageRows]{}, shown_page{};
 bool continue_available{};
 UI::GameLanguage menu_language{};
 
@@ -1016,26 +1020,29 @@ void WriteMainRows(bool available) {
     PutBe32(patched.data() + main_initial_target, available ? kContinueState : kNewGameState);
 }
 
+u8* Slot(u32 index) { return patched_options.data() + options_label_at + index * kLabelSize; }
+
 void RefreshLanguage() {
     const auto current = UI::TextLanguage();
     if (current == menu_language) return;
     menu_language = current;
     if (!patched.empty()) WriteMainRows(continue_available);
-    if (!patched_options.empty())
-        WriteText(patched_options.data() + options_label_at, kLabelSize, UI::Tr(kOptionsLabel));
+    if (patched_options.empty()) return;
+    WriteText(Slot(kGraphicsSlot), kLabelSize, UI::Tr(kGraphicsLabel));
+    WriteText(Slot(kExtrasSlot), kLabelSize, UI::Tr(kExtrasLabel));
 }
 
 // The page's rows into its literals: the game's arrows on a row that can change, its arrow-wide spacers otherwise, so the
 // value keeps its place when the focus moves.
 void WritePage() {
-    const auto slot = [](u32 index) { return patched_options.data() + options_label_at + index * kLabelSize; };
+    WriteText(Slot(kTitleSlot), kLabelSize, Settings::Page::Title());
     for (u32 row = 0; row < kPageRows; ++row) {
         const std::string value = Settings::Page::Value(row);
         const std::string idle = value.empty() ? value : std::format("[ArrowSpacer]{}[ArrowSpacer]", value);
-        WriteText(slot(kLabelSlot + row), kLabelSize, Settings::Page::Label(row));
-        WriteText(slot(kFocusedSlot + row), kLabelSize,
-                  Settings::Page::Selectable(row) ? std::format("[ArrowSelectionL]{}[ArrowSelectionR]", value) : idle);
-        WriteText(slot(kIdleSlot + row), kLabelSize, idle);
+        const bool adjustable = Settings::Page::Selectable(row) && !Settings::Page::IsLink(row);
+        WriteText(Slot(kLabelSlot + row), kLabelSize, Settings::Page::Label(row));
+        WriteText(Slot(kFocusedSlot + row), kLabelSize, adjustable ? std::format("[ArrowSelectionL]{}[ArrowSelectionR]", value) : idle);
+        WriteText(Slot(kIdleSlot + row), kLabelSize, idle);
     }
 }
 
@@ -1211,12 +1218,15 @@ bool IsResident(const u8* blob) {
            std::memcmp(blob + 0xe94d, "BrightnessSetting", sizeof("BrightnessSetting")) == 0;
 }
 
-// R_UI.WAD's SMI_R_UI. Both the title and the in-game pause enter PauseOptions. Its PC Settings row opens a page made as
-// PauseGSettings is: a state under EnterPause whose enter fills the PauseText list (title e0 00, labels e0 01 to 08, values
-// e0 09 to 10, button help e0 1d) and goes to its first row, a child state per row, and Circle back to the row.
+// R_UI.WAD's SMI_R_UI. Both the title and the in-game pause enter PauseOptions. Its Display row and two rows added after it,
+// Graphics and Extras, open pages made as PauseGSettings is: a state under EnterPause whose enter fills the PauseText list
+// (title e0 00, labels e0 01 to 08, values e0 09 to 10, button help e0 1d) and goes to its first row that can be selected, a
+// child state per row, and Circle back to the row. Display's first row opens the game's own PauseDisplay (brightness and
+// screen position), which comes back to the page.
 std::vector<u8> BuildPauseOptions(const u8* blob) {
     constexpr u32 code_base = 0x1de4, symbols = 0x11028;
     constexpr u32 enter_pause = 0x1288, options = 0x1424, controls = 0x1448, display = 0x14e4, gsettings = 0x1604, tutorial = 0x161c;
+    constexpr u32 pause_display = 0x1850, display_cross = 0xa52c, display_back = 0xb648;
     constexpr u32 blank_line = 0xa2ff, controls_up = 0xa428, display_down = 0xa526;
     constexpr u32 empty_text = 0xc959, pause_header = 0xd512, pause_text = 0xd52f, first_clip = 0xee76, select_clip = 0xeeb6;
     constexpr u32 back_sound = 0xd60e, side_sound = 0xd62a, select_sound = 0xd688, help_select = 0xe53e, help_back = 0xe7f7;
@@ -1225,7 +1235,7 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     constexpr u32 nav_sound = 0x2a, input_delay = 0x39, fade_in = 0x4c;
     // PauseMenu's variables (04/09 e0 xx): title, first label, first value, button help, and whether the shell opened the options.
     constexpr u8 title_var = 0x00, label_var = 0x01, value_var = 0x09, help_var = 0x1d, from_shell_var = 0x21;
-    constexpr u8 blank[]{0x16, 0xc9, 0x59, 0x09, 0xe0, 0x05, 0x43};
+    constexpr u8 blank[]{0x16, 0xc9, 0x59, 0x09, 0xe0, 0x05, 0x43}, blank_next[]{0x16, 0xc9, 0x59, 0x09, 0xe0, 0x06, 0x43};
     constexpr u8 nav_sound_code[]{0x16, 0xd6, 0x38, 0x13, 0x00, 0x5c, 0x43, 0x02, 0xd0, 0x0a, 0x13, 0x00, 0x6c, 0x43, 0x4b};
     constexpr u8 fade_in_code[]{0x16, 0xe9, 0xe1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x16, 0xe9, 0x75, 0x00, 0x3f, 0x80, 0x00, 0x00,
                                 0x00, 0x3d, 0xcc, 0xcc, 0xcd, 0x01, 0x00, 0x00, 0x00, 0x05, 0x13, 0x00, 0x5a, 0x43, 0x00, 0x3e,
@@ -1238,6 +1248,9 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
         Be32(blob + controls + 0x18) != 0x0300a423 || Be32(blob + display + 0x24) != 0x0300a521 ||
         Be32(blob + options + 8) != enter_pause || Be32(blob + gsettings + 8) != enter_pause || Be32(blob + tutorial + 8) != gsettings ||
         std::memcmp(code + blank_line, blank, sizeof(blank)) != 0 ||
+        std::memcmp(code + blank_line + sizeof(blank), blank_next, sizeof(blank_next)) != 0 ||
+        Be32(blob + pause_display + 8) != enter_pause || Be32(blob + display + 0x30) != (0x03000000 | display_cross) ||
+        code[display_back + 7] != 0x47 || Be32(code + display_back + 8) != display ||
         code[controls_up] != 0x47 || Be32(code + controls_up + 1) != display ||
         code[display_down] != 0x47 || Be32(code + display_down + 1) != controls ||
         std::memcmp(code + nav_sound, nav_sound_code, sizeof(nav_sound_code)) != 0 ||
@@ -1258,18 +1271,22 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     std::vector<u8> out(blob, blob + symbols);
     out.resize(symbols + literal_bytes);
     options_label_at = literals;
-    WriteText(out.data() + options_label_at, kLabelSize, UI::Tr(kOptionsLabel));
+    WriteText(out.data() + options_label_at + kGraphicsSlot * kLabelSize, kLabelSize, UI::Tr(kGraphicsLabel));
+    WriteText(out.data() + options_label_at + kExtrasSlot * kLabelSize, kLabelSize, UI::Tr(kExtrasLabel));
     out.insert(out.end(), blob + symbols, blob + 4 + kResidentSize);
     out.resize((out.size() + 3) & ~3u);
-    // The records first, at their sizes: the row (0x34), the page (0x18) and its rows (0x4c).
+    // The records first, at their sizes: the rows (0x34), the pages (0x18) and their rows (0x4c).
     const auto reserve = [&](u32 size) {
         const u32 state = u32(out.size()) - 4;
         out.resize(out.size() + size);
         return state;
     };
-    options_row = reserve(0x34);
-    page_state = reserve(0x18);
-    for (u32& row : page_rows) row = reserve(0x4c);
+    option_rows[0] = display;
+    option_rows[1] = reserve(0x34);
+    option_rows[2] = reserve(0x34);
+    for (u32& state : page_states) state = reserve(0x18);
+    for (auto& rows : page_rows)
+        for (u32& state : rows) state = reserve(0x4c);
 
     const auto block = [&](const Code& c) {
         const u32 at = u32(out.size()) - code_base;
@@ -1282,24 +1299,33 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     };
     const auto store = [](Code& c, u32 text, u8 var) { c.Str(text).Raw({0x09, 0xe0, var}).Pop(); };
     const auto clip = [](Code& c, u32 mode, u32 name) { c.Str(pause_text).Int(mode).Str(name).Int(3).Native(0x5a).Pop(); };
-    const auto focus = [&](bool entering) {
+    const auto focus = [&](bool entering, u32 name) {
         Code c;
         if (entering) c.Native(0x6b).Pop();
-        clip(c, entering ? 8 : 9, select_clip);
+        clip(c, entering ? 8 : 9, name);
         return block(c.End());
     };
     const auto navigate = [&](u32 target) { return block(Code().Call(here(), nav_sound).Goto(target).End()); };
-    // Cross on the row tells the host where the options were opened from; the host fills the page and enters it.
-    Code open;
-    open.Str(select_sound).Native(0x5c).Pop().Raw({0x04, 0xe0, from_shell_var, 0x17, 0x00, 0x08}).Goto(kPageTarget | 1);
-    open.Raw({0x18, 0x00, 0x05}).Goto(kPageTarget).End();
+    // Cross on a row tells the host where the options were opened from; the host fills the page and enters it.
+    const auto open = [&](u32 page) {
+        Code c;
+        c.Str(select_sound).Native(0x5c).Pop().Raw({0x04, 0xe0, from_shell_var, 0x17, 0x00, 0x08}).Goto(kPageTarget | page << 1 | 1);
+        c.Raw({0x18, 0x00, 0x05}).Goto(kPageTarget | page << 1).End();
+        return block(c);
+    };
     // Only the parent reference is needed for a Goto to enter an appended state, as in mainShell.
-    const u32 row_record[]{0x04000034, options, Be32(blob + display + 0xc),
-                           0x01000000 | focus(true), 0x02000000 | focus(false),
-                           0x03000000 | navigate(display), 0x800000e0, 0xec,
-                           0x03000000 | navigate(controls), 0x800000e4, 0xf0,
-                           0x03000000 | block(open), 0xe9};
-    put(options_row, row_record);
+    const auto option_row = [&](u32 state, u32 name, u32 up, u32 down, u32 page) {
+        const u32 record[]{0x04000034, options, Be32(blob + display + 0xc),
+                           0x01000000 | focus(true, name), 0x02000000 | focus(false, name),
+                           0x03000000 | navigate(up), 0x800000e0, 0xec,
+                           0x03000000 | navigate(down), 0x800000e4, 0xf0,
+                           0x03000000 | open(page), 0xe9};
+        put(state, record);
+    };
+    option_row(option_rows[1], select_clip, display, option_rows[2], 1);
+    option_row(option_rows[2], select_clip + sizeof(kSelectClip), option_rows[1], controls, 2);
+    // The game's Display row opens the Display page instead of PauseDisplay, which the page's first row opens.
+    PutBe32(out.data() + display + 0x30, 0x03000000 | open(0));
 
     // The labels and values into the list, a sub: the enter runs it, and so does every change (the host rewrote the texts).
     Code refresh;
@@ -1312,10 +1338,12 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     store(enter, empty_text, help_var);
     enter.Call(here() + u32(enter.bytes.size()), fade_in);
     for (const float scale : {0.f, 1.f}) enter.Str(pause_header).Float(scale).Float(scale).Native(0x72).Pop();
-    const u32 page_enter = block(enter.Goto(page_rows[0]).End());
+    // The host moves on from the last row to the first one that can be selected.
+    const u32 page_enter = block(enter.Goto(kMoveTarget | (kPageRows - 1) << 4 | 1).End());
     const u32 page_back = block(Code().Str(back_sound).Native(0x5c).Pop().Goto(kPageBackTarget).End());
     const u32 page_record[]{0x04000018, enter_pause, Be32(blob + gsettings + 0xc), 0x01000000 | page_enter, 0x03000000 | page_back, 0xeb};
-    put(page_state, page_record);
+    for (const u32 state : page_states) put(state, page_record);
+    const u32 open_display = block(Code().Str(select_sound).Native(0x5c).Pop().Goto(pause_display).End());
     for (u32 i = 0; i < kPageRows; ++i) {
         const u32 name = first_clip + i * sizeof(kSelectClip);
         Code focused;
@@ -1336,17 +1364,25 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
             store(c, ref(kFocusedSlot + i), u8(value_var + i));
             return block(c.Str(side_sound).Native(0x5c).Pop().End());
         };
-        const u32 record[]{0x0400004c, page_state, Be32(blob + tutorial + 0xc), 0x01000000 | on_enter, 0x02000000 | on_leave,
-                           0x03000000 | move(0), 0x800000e0, 0xec, 0x03000000 | move(1), 0x800000e4, 0xf0,
-                           0x03000000 | step(0), 0x800000e6, 0xf2, 0x03000000 | step(1), 0x800000e2, 0xee,
-                           0x03000000 | step(2), 0xe9};
-        put(page_rows[i], record);
+        const u32 move_up = move(0), move_down = move(1), step_back = step(0), step_forward = step(1), step_cross = step(2);
+        for (u32 page = 0; page < kPageCount; ++page) {
+            const u32 cross = page == 0 && i == 0 ? open_display : step_cross;
+            const u32 record[]{0x0400004c, page_states[page], Be32(blob + tutorial + 0xc), 0x01000000 | on_enter, 0x02000000 | on_leave,
+                               0x03000000 | move_up, 0x800000e0, 0xec, 0x03000000 | move_down, 0x800000e4, 0xf0,
+                               0x03000000 | step_back, 0x800000e6, 0xf2, 0x03000000 | step_forward, 0x800000e2, 0xee,
+                               0x03000000 | cross, 0xe9};
+            put(page_rows[page][i], record);
+        }
     }
 
-    out[code_base + blank_line + 1] = u8(ref(kTitleSlot) >> 8);
-    out[code_base + blank_line + 2] = u8(ref(kTitleSlot));
-    PutBe32(out.data() + code_base + controls_up + 1, options_row);
-    PutBe32(out.data() + code_base + display_down + 1, options_row);
+    // The labels of the first two blank rows after the game's four are the new rows'.
+    out[code_base + blank_line + 1] = u8(ref(kGraphicsSlot) >> 8);
+    out[code_base + blank_line + 2] = u8(ref(kGraphicsSlot));
+    out[code_base + blank_line + sizeof(blank) + 1] = u8(ref(kExtrasSlot) >> 8);
+    out[code_base + blank_line + sizeof(blank) + 2] = u8(ref(kExtrasSlot));
+    PutBe32(out.data() + code_base + controls_up + 1, option_rows[2]);
+    PutBe32(out.data() + code_base + display_down + 1, option_rows[1]);
+    PutBe32(out.data() + code_base + display_back + 8, kPageResumeTarget);
     *reinterpret_cast<u32*>(out.data() + 8) = u32(out.size()) - 4;
     *reinterpret_cast<u32*>(out.data() + 0x10) = symbols + literal_bytes;
     return out;
@@ -1370,7 +1406,7 @@ void PS4_SYSV_ABI Init(u8* script) {
         // All resident instances must use the same blob pointer: the VM keys shared variables by it.
         static const bool ready = [original] {
             patched_options = BuildPauseOptions(original);
-            if (DebugEnabled()) Log(patched_options.empty() ? "Options menu: script not recognized" : "Options menu: PC Settings page added");
+            if (DebugEnabled()) Log(patched_options.empty() ? "Options menu: script not recognized" : "Options menu: Display, Graphics and Extras pages added");
             return !patched_options.empty();
         }();
         if (ready) replacement = patched_options.data();
@@ -1379,20 +1415,24 @@ void PS4_SYSV_ABI Init(u8* script) {
     original_init(script);
     if (replacement) *slot = original; // the template keeps owning its own blob
 }
-// The settings page's reserved targets; false for any other state.
+// The pages' reserved targets; false for any other state.
 bool PageAction(u8* script, u32 state) {
-    if ((state & ~1u) == kPageTarget) {
-        Settings::Page::Enter(state & 1);
+    if ((state & ~7u) == kPageTarget) {
+        shown_page = state >> 1 & 3;
+        Settings::Page::Enter(state & 1, shown_page);
         WritePage();
-        original_goto(script, page_state);
+        original_goto(script, page_states[shown_page]);
+    } else if (state == kPageResumeTarget) {
+        WritePage();
+        original_goto(script, page_states[shown_page]);
     } else if (state == kPageBackTarget) {
         Settings::Page::Leave();
-        original_goto(script, options_row);
+        original_goto(script, option_rows[shown_page]);
     } else if (state >> 16 == kMoveTarget >> 16) {
         u32 row = state >> 4 & 15;
         do row = (row + (state & 1 ? 1 : kPageRows - 1)) % kPageRows;
-        while (!Settings::Page::Selectable(row)); // row 0, the category, always is
-        original_goto(script, page_rows[row]);
+        while (!Settings::Page::Selectable(row)); // every page has a row that can be selected
+        original_goto(script, page_rows[shown_page][row]);
     } else if (state >> 16 == kStepTarget >> 16) {
         Settings::Page::Step(state >> 4 & 15, (state & 3) != 0, (state & 3) == 2);
         WritePage();

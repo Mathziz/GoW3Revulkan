@@ -182,7 +182,7 @@ bool AnyInputHeld() {
     return AnyPadButtonHeld();
 }
 
-// The options themselves live in the game's own PC Settings page (ui/settings.h); this screen keeps what that list cannot
+// The options themselves live in the game's own Display, Graphics and Extras pages (ui/settings.h); this screen keeps what that list cannot
 // hold: the control bindings and the tools.
 enum class Act { None, Close, PrevTab, NextTab, Reassign, Reset, Compile, Import, ResetSettings };
 struct Tool { const char* name; const char* text; const char* button; Act action; };

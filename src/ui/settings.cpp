@@ -162,20 +162,21 @@ void ToggleFpsCounter() {
 namespace Page {
 namespace {
 // Effect: a switch whose On means the effect is drawn; the toggle behind it (and config.cfg) still says "remove".
-enum class Kind : u8 { Setting, Extra, Effect, Vibration, Sharpness, FpsCounter };
+// Brightness: the row that opens the game's own brightness and screen position menu.
+enum class Kind : u8 { Setting, Extra, Effect, Vibration, Sharpness, FpsCounter, Brightness };
 struct Item { Kind kind; u32 id; };
 constexpr Item Option(Setting setting) { return {Kind::Setting, u32(setting)}; }
 constexpr Item Cheat(Extras::Toggle toggle) { return {Kind::Extra, u32(toggle)}; }
 constexpr Item Effect(Extras::Toggle toggle) { return {Kind::Effect, u32(toggle)}; }
 
 using Extras::Toggle;
+constexpr Item display[]{
+    {Kind::Brightness, 0}, Option(Setting::Resolution), Option(Setting::Fps), Option(Setting::DisplayMode),
+    Option(Setting::Vrr), Option(Setting::Vsync), Option(Setting::Reflex), {Kind::FpsCounter, 0},
+};
 constexpr Item graphics[]{
     Option(Setting::Msaa), Option(Setting::Filtering), Option(Setting::PostEffects), Option(Setting::Scaler),
-    Option(Setting::Shadows), Effect(Toggle::RemoveMotionBlur), Effect(Toggle::RemoveDofSpartan),
-};
-constexpr Item display[]{
-    Option(Setting::Resolution), Option(Setting::Fps), Option(Setting::DisplayMode), Option(Setting::Vrr),
-    Option(Setting::Vsync), Option(Setting::Reflex), {Kind::Sharpness, 0},
+    {Kind::Sharpness, 0}, Option(Setting::Shadows), Effect(Toggle::RemoveMotionBlur), Effect(Toggle::RemoveDofSpartan),
 };
 constexpr Item controls[]{{Kind::Vibration, 0}, Option(Setting::ButtonIcons), Cheat(Toggle::AutoQte)};
 constexpr Item cheats[]{
@@ -183,24 +184,33 @@ constexpr Item cheats[]{
     Cheat(Toggle::MaxRedOrbs), Cheat(Toggle::InfiniteDoubleJumps), Cheat(Toggle::UnlockChaos),
 };
 constexpr Item other[]{
-    Option(Setting::SkipIntro), Option(Setting::SkipVideos), Option(Setting::Cinematics4K), {Kind::FpsCounter, 0},
+    Option(Setting::SkipIntro), Option(Setting::SkipVideos), Option(Setting::Cinematics4K),
     Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot),
 };
 struct Category { const char* name; std::span<const Item> items; };
 constexpr Category categories[]{
-    {"Graphics", graphics}, {"Display", display}, {"Controls", controls}, {"Extras", cheats}, {"Other", other},
+    {"Display", display}, {"Graphics", graphics}, {"Controls", controls}, {"Cheats", cheats}, {"Other", other},
 };
-constexpr u32 kCategoryCount = u32(std::size(categories));
-static_assert(std::ranges::all_of(categories, [](const Category& c) { return c.items.size() < kRows; }));
+// A page shows `count` categories starting at `first`; with more than one, row 0 picks the category.
+struct PageInfo { const char* name; u32 first, count; };
+constexpr PageInfo pages[kCount]{{"Display", 0, 1}, {"Graphics", 1, 1}, {"Extras", 2, 3}};
+static_assert(std::ranges::all_of(pages, [](const PageInfo& info) {
+    return std::ranges::all_of(std::span(categories).subspan(info.first, info.count),
+                               [&](const Category& c) { return c.items.size() + (info.count > 1) <= kRows; });
+}));
 
 Config boot_config;
 Values values{}, boot_values{};
 bool from_title{}, fps_counter{};
-u32 category{}; // kept between visits
+u32 page{};
+u32 chosen[kCount]{}; // the category of each page, kept between visits
+
+u32 Offset() { return pages[page].count > 1; } // the category row
+const Category& Shown() { return categories[pages[page].first + chosen[page]]; }
 
 const Item* ItemAt(u32 row) {
-    const auto items = categories[category].items;
-    return row >= 1 && row - 1 < items.size() ? &items[row - 1] : nullptr;
+    const auto items = Shown().items;
+    return row >= Offset() && row - Offset() < items.size() ? &items[row - Offset()] : nullptr;
 }
 
 void SaveSharpness() {
@@ -214,7 +224,8 @@ void SaveSharpness() {
 
 void Configure(const Config& config) { boot_config = config; }
 
-void Enter(bool title) {
+void Enter(bool title, u32 index) {
+    page = index;
     from_title = title;
     values = boot_values = ValuesOf(boot_config);
     fps_counter = FpsOverlay::Shown(); // the window's thread switches it later
@@ -230,15 +241,22 @@ void Leave() {
 }
 
 bool Selectable(u32 row) {
-    if (row == 0) return true;
+    if (Offset() && row == 0) return true;
     const Item* item = ItemAt(row);
     if (!item) return false;
     if (item->kind == Kind::Setting) return !Locked(Setting(item->id), values, from_title);
     return (item->kind != Kind::Extra && item->kind != Kind::Effect) || Extras::Available(Toggle(item->id));
 }
 
+bool IsLink(u32 row) {
+    const Item* item = ItemAt(row);
+    return item && item->kind == Kind::Brightness;
+}
+
+std::string Title() { return UI::Tr(pages[page].name); }
+
 std::string Label(u32 row) {
-    if (row == 0) return UI::Tr("Category");
+    if (Offset() && row == 0) return UI::Tr("Category");
     const Item* item = ItemAt(row);
     if (!item) return {};
     const char* name = "FPS Counter";
@@ -256,13 +274,14 @@ std::string Label(u32 row) {
         break;
     case Kind::Vibration: name = "Vibration"; break;
     case Kind::Sharpness: name = "RCAS Sharpening"; break;
+    case Kind::Brightness: name = "Brightness and Position"; break;
     case Kind::FpsCounter: break;
     }
     return reason ? std::format("{} ({})", UI::Tr(name), UI::Tr(reason)) : std::string(UI::Tr(name));
 }
 
 std::string Value(u32 row) {
-    if (row == 0) return std::format("{} {}/{}", UI::Tr(categories[category].name), category + 1, kCategoryCount);
+    if (Offset() && row == 0) return std::format("{} {}/{}", UI::Tr(Shown().name), chosen[page] + 1, pages[page].count);
     const Item* item = ItemAt(row);
     if (!item) return {};
     switch (item->kind) {
@@ -272,14 +291,16 @@ std::string Value(u32 row) {
     case Kind::Vibration: return std::format("{}%", Extras::Vibration());
     case Kind::Sharpness: return std::format("{}%", Presenter::Sharpness());
     case Kind::FpsCounter: return UI::Tr(on_off_values[fps_counter]);
+    case Kind::Brightness: break;
     }
     return {};
 }
 
 void Step(u32 row, bool forward, bool cycle) {
     if (!Selectable(row)) return;
-    if (row == 0) {
-        category = (category + (forward ? 1 : kCategoryCount - 1)) % kCategoryCount;
+    if (Offset() && row == 0) {
+        const u32 count = pages[page].count;
+        chosen[page] = (chosen[page] + (forward ? 1 : count - 1)) % count;
         return;
     }
     const Item& item = *ItemAt(row);
@@ -307,6 +328,7 @@ void Step(u32 row, bool forward, bool cycle) {
         fps_counter = !fps_counter;
         ToggleFpsCounter();
         break;
+    case Kind::Brightness: break;
     }
 }
 } // namespace Page
