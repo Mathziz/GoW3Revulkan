@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "main/config.h"
+#include <filesystem>
+#include <span>
+#include <vector>
 #include "orbis/core/module.h"
 
 namespace Gow3 {
+struct Config;
+
 struct MemoryPatch {
     u64 rva{};
     std::vector<u8> expected;

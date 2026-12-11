@@ -2,8 +2,11 @@
 #pragma once
 
 #include <cstddef>
-#include "main/config.h"
 #include "orbis/common/types.h"
+
+namespace Gow3 {
+struct Config;
+}
 
 namespace Core {
 class Module;

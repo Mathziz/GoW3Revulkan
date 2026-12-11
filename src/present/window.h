@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <filesystem>
-#include "main/config.h"
+#include <string>
+
+namespace Gow3 {
+struct Config;
+}
 
 namespace Gow3::Window {
 // Starts SDL and creates the window, still hidden, with the Vulkan device on it: the GPU is known before the settings are

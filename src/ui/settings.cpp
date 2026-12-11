@@ -8,6 +8,7 @@
 
 #include "gpu/device.h"
 #include "input/input_handler.h"
+#include "main/config.h"
 #include "main/host.h"
 #include "patches/extras.h"
 #include "present/fps_overlay.h"

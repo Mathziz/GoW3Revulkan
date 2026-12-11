@@ -17,6 +17,7 @@
 #include "ui/imgui_core.h"
 #include "gpu/gpu_thread.h"
 #include "gpu/vk_gpu.h"
+#include "main/config.h"
 #include "main/host.h"
 #include "gpu/device.h"
 #include "gpu/shaders/gcn_translator.h"

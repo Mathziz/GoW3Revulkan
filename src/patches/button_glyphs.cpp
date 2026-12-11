@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "input/input_handler.h"
+#include "main/config.h"
 #include "main/host.h"
 #include "orbis/common/util.h"
 #include "orbis/core/file_sys/fs.h"

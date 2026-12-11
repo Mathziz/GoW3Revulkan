@@ -26,6 +26,7 @@
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
 #include "orbis/internals/save_data/save_backup.h"
+#include "main/config.h"
 #include "main/host.h"
 #include "present/fps_overlay.h"
 #include "present/presenter.h"

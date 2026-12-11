@@ -8,10 +8,11 @@
 #include <filesystem>
 #include <string_view>
 #include <vector>
-#include "main/config.h"
 #include "orbis/common/types.h"
 
 namespace Gow3 {
+struct Config;
+
 namespace ButtonGlyphs {
 // Draws the keyboard prompts when the setting asks for them (Auto: no gamepad connected now). Before the game runs.
 void Prepare(const std::filesystem::path& game, const Config& config);

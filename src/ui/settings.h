@@ -2,8 +2,11 @@
 #pragma once
 #include <string>
 
-#include "main/config.h"
 #include "orbis/common/types.h"
+
+namespace Gow3 {
+struct Config;
+}
 
 // The options the menus change, apart from how each menu draws them.
 namespace Gow3::Settings {

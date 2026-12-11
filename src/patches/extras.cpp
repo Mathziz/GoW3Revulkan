@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "main/config.h"
 #include "main/host.h"
 #include "orbis/core/memory.h"
 #include "orbis/internals/error_codes.h"

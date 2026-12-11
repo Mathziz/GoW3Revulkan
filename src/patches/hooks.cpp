@@ -9,6 +9,7 @@
 #include "ui/settings.h"
 #include "patches/extras.h"
 #include "patches/memory_patcher.h"
+#include "main/config.h"
 #include "main/host.h"
 #ifndef _WIN32
 #include <strings.h>

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "orbis/common/types.h"
-#include "main/config.h"
+
+namespace Gow3 {
+struct Config;
+}
+
 struct SDL_Window;
 
 // Vulkan swapchain: the flipped display buffer as the renderer drew it (letterboxed), then the system dialogs (ImGui).
