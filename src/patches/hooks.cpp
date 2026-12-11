@@ -1337,17 +1337,22 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     for (u32 i = 0; i < kPageRows; ++i) store(refresh, ref(kLabelSlot + i), u8(label_var + i));
     for (u32 i = 0; i < kPageRows; ++i) store(refresh, ref(kIdleSlot + i), u8(value_var + i));
     const u32 refresh_sub = block(refresh.Raw({0x4b}));
-    Code enter;
-    enter.Call(here(), refresh_sub);
-    store(enter, ref(kTitleSlot), title_var);
-    store(enter, empty_text, help_var);
-    enter.Call(here() + u32(enter.bytes.size()), fade_in);
-    for (const float scale : {0.f, 1.f}) enter.Str(pause_header).Float(scale).Float(scale).Native(0x72).Pop();
-    // The host moves on from the last row to the first one that can be selected.
-    const u32 page_enter = block(enter.Goto(kMoveTarget | (kPageRows - 1) << 4 | 1).End());
+    // An enter handler's Goto is followed by the script machine itself, not by Goto below: it must name a real state, so each
+    // page enters its first row and the host moves the focus on (FocusFirstSelectable).
+    const auto page_enter = [&](u32 page) {
+        Code enter;
+        enter.Call(here(), refresh_sub);
+        store(enter, ref(kTitleSlot), title_var);
+        store(enter, empty_text, help_var);
+        enter.Call(here() + u32(enter.bytes.size()), fade_in);
+        for (const float scale : {0.f, 1.f}) enter.Str(pause_header).Float(scale).Float(scale).Native(0x72).Pop();
+        return block(enter.Goto(page_rows[page][0]).End());
+    };
     const u32 page_back = block(Code().Str(back_sound).Native(0x5c).Pop().Goto(kPageBackTarget).End());
-    const u32 page_record[]{0x04000018, enter_pause, Be32(blob + gsettings + 0xc), 0x01000000 | page_enter, 0x03000000 | page_back, 0xeb};
-    for (const u32 state : page_states) put(state, page_record);
+    for (u32 page = 0; page < kPageCount; ++page) {
+        const u32 record[]{0x04000018, enter_pause, Be32(blob + gsettings + 0xc), 0x01000000 | page_enter(page), 0x03000000 | page_back, 0xeb};
+        put(page_states[page], record);
+    }
     const u32 open_display = block(Code().Str(select_sound).Native(0x5c).Pop().Goto(pause_display).End());
     for (u32 i = 0; i < kPageRows; ++i) {
         const u32 name = first_clip + i * sizeof(kSelectClip);
@@ -1420,6 +1425,13 @@ void PS4_SYSV_ABI Init(u8* script) {
     original_init(script);
     if (replacement) *slot = original; // the template keeps owning its own blob
 }
+// A page opens on its first row; when that one cannot be selected the focus moves on to the first that can.
+void FocusFirstSelectable(u8* script) {
+    u32 row = 0;
+    while (row < kPageRows - 1 && !Settings::Page::Selectable(row)) ++row;
+    if (row) original_goto(script, page_rows[shown_page][row]);
+}
+
 // The pages' reserved targets; false for any other state.
 bool PageAction(u8* script, u32 state) {
     if ((state & ~7u) == kPageTarget) {
@@ -1427,9 +1439,11 @@ bool PageAction(u8* script, u32 state) {
         Settings::Page::Enter(state & 1, shown_page);
         WritePage();
         original_goto(script, page_states[shown_page]);
+        FocusFirstSelectable(script);
     } else if (state == kPageResumeTarget) {
         WritePage();
         original_goto(script, page_states[shown_page]);
+        FocusFirstSelectable(script);
     } else if (state == kPageBackTarget) {
         Settings::Page::Leave();
         original_goto(script, option_rows[shown_page]);
