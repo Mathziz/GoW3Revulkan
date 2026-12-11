@@ -964,10 +964,10 @@ constexpr const char* kMainLabels[kMainRows] = {
 constexpr char kSelectClip[] = "menuItem0Select";
 constexpr const char* kGraphicsLabel = "Graphics", *kExtrasLabel = "Extras"; // the pause options' rows after the game's Display
 // The pages' texts are literals the host rewrites: the title, then each row's label, value with arrows and value without,
-// then the two options rows' labels.
+// then the two options rows' labels and the button help.
 constexpr u32 kPageRows = Settings::Page::kRows, kPageCount = Settings::Page::kCount;
 constexpr u32 kTitleSlot = 0, kLabelSlot = 1, kFocusedSlot = kLabelSlot + kPageRows, kIdleSlot = kFocusedSlot + kPageRows,
-              kGraphicsSlot = kIdleSlot + kPageRows, kExtrasSlot = kGraphicsSlot + 1, kPageSlots = kExtrasSlot + 1;
+              kGraphicsSlot = kIdleSlot + kPageRows, kExtrasSlot = kGraphicsSlot + 1, kHelpSlot = kExtrasSlot + 1, kPageSlots = kHelpSlot + 1;
 // String pool offsets (from the code base) already in the script.
 constexpr u32 kMainGroup = 0x8b5d, kVideosGroup = 0x8bfc, kHelpSelect = 0x973c, kHelpText = 0x974a; // the button help line: Select / Select + Back
 using InitFn = void(PS4_SYSV_ABI*)(u8*);
@@ -1022,6 +1022,9 @@ void WriteMainRows(bool available) {
 
 u8* Slot(u32 index) { return patched_options.data() + options_label_at + index * kLabelSize; }
 
+// The game's own Select and Back, then F1 (the window opens the controls and tools screen with it).
+std::string PageHelp() { return std::format("[msg_B[4000]] [msg_D[4000]]  F1 = {}", UI::Tr("Advanced")); }
+
 void RefreshLanguage() {
     const auto current = UI::TextLanguage();
     if (current == menu_language) return;
@@ -1030,6 +1033,7 @@ void RefreshLanguage() {
     if (patched_options.empty()) return;
     WriteText(Slot(kGraphicsSlot), kLabelSize, UI::Tr(kGraphicsLabel));
     WriteText(Slot(kExtrasSlot), kLabelSize, UI::Tr(kExtrasLabel));
+    WriteText(Slot(kHelpSlot), kLabelSize, PageHelp());
 }
 
 // The page's rows into its literals: the game's arrows on a row that can change, its arrow-wide spacers otherwise, so the
@@ -1229,7 +1233,7 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     constexpr u32 pause_display = 0x1850, display_cross = 0xa52c, display_back = 0xb648;
     constexpr u32 blank_line = 0xa2ff, controls_up = 0xa428, display_down = 0xa526;
     constexpr u32 empty_text = 0xc959, pause_header = 0xd512, pause_text = 0xd52f, first_clip = 0xee76, select_clip = 0xeeb6;
-    constexpr u32 back_sound = 0xd60e, side_sound = 0xd62a, select_sound = 0xd688, help_select = 0xe53e, help_back = 0xe7f7;
+    constexpr u32 back_sound = 0xd60e, side_sound = 0xd62a, select_sound = 0xd688;
     // Subs: the up and down sound with the input delay, the delay alone (the native left and right handlers play their own
     // sound) and the list's fade-in.
     constexpr u32 nav_sound = 0x2a, input_delay = 0x39, fade_in = 0x4c;
@@ -1257,8 +1261,7 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
         std::memcmp(code + input_delay, nav_sound_code + 7, sizeof(nav_sound_code) - 7) != 0 ||
         std::memcmp(code + fade_in, fade_in_code, sizeof(fade_in_code)) != 0 || code[empty_text] != 0 ||
         !text_at(pause_text, "PauseText") || !text_at(pause_header, "PauseHeader") || !text_at(select_clip, "menuItem4Select") ||
-        !text_at(select_sound, "SND_MM_SELECT") || !text_at(back_sound, "SND_MM_BACK") || !text_at(side_sound, "SND_MM_NAV_LR") ||
-        !text_at(help_select, "[msg_B[4000]] [msg_D[4000]]") || !text_at(help_back, "[msg_D[4000]]"))
+        !text_at(select_sound, "SND_MM_SELECT") || !text_at(back_sound, "SND_MM_BACK") || !text_at(side_sound, "SND_MM_NAV_LR"))
         return {};
     for (u32 i = 0; i < kPageRows; ++i)
         if (!text_at(first_clip + i * sizeof(kSelectClip), std::format("menuItem{}Select", i).c_str())) return {};
@@ -1273,6 +1276,7 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
     options_label_at = literals;
     WriteText(out.data() + options_label_at + kGraphicsSlot * kLabelSize, kLabelSize, UI::Tr(kGraphicsLabel));
     WriteText(out.data() + options_label_at + kExtrasSlot * kLabelSize, kLabelSize, UI::Tr(kExtrasLabel));
+    WriteText(out.data() + options_label_at + kHelpSlot * kLabelSize, kLabelSize, PageHelp());
     out.insert(out.end(), blob + symbols, blob + 4 + kResidentSize);
     out.resize((out.size() + 3) & ~3u);
     // The records first, at their sizes: the rows (0x34), the pages (0x18) and their rows (0x4c).
@@ -1348,7 +1352,7 @@ std::vector<u8> BuildPauseOptions(const u8* blob) {
         const u32 name = first_clip + i * sizeof(kSelectClip);
         Code focused;
         focused.Native(0x6b).Pop();
-        store(focused, i ? help_back : help_select, help_var); // Cross also turns the category
+        store(focused, ref(kHelpSlot), help_var);
         store(focused, ref(kFocusedSlot + i), u8(value_var + i));
         clip(focused, 8, name);
         const u32 on_enter = block(focused.End());

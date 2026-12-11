@@ -29,6 +29,8 @@
     {"AOT only",
      {"Só com AOT", "Nur mit AOT", "Solo con AOT", "AOT uniquement", "Solo con AOT", "AOTのみ", "AOT 전용", "Solo con AOT", "Alleen AOT", "Tylko AOT", "Só com AOT",
       "Только AOT", "Yalnızca AOT", "僅限 AOT"}},
+    {"Advanced",
+     {"Avançado", "Erweitert", "Avanzado", "Avancé", "Avanzate", "詳細設定", "고급", "Avanzado", "Geavanceerd", "Zaawansowane", "Avançado", "Расширенные", "Gelişmiş", "進階"}},
     {"All found saves already exist.",
      {"Todos os saves encontrados já existem.", "Alle gefundenen Spielstände sind bereits vorhanden.", "Todas las partidas encontradas ya existen.",
       "Toutes les sauvegardes trouvées sont déjà présentes.", "Tutti i salvataggi trovati sono già presenti.", "見つかったデータはすべて存在します。", "찾은 저장 데이터가 모두 이미 있습니다.",
