@@ -76,8 +76,8 @@ constexpr ExtraItem extras[]{
     {"Infinite Double Jumps", Extras::Toggle::InfiniteDoubleJumps},
     {"Unlock Chaos Difficulty", Extras::Toggle::UnlockChaos},
     {"Automatic QTE", Extras::Toggle::AutoQte},
-    {"Remove Motion Blur", Extras::Toggle::RemoveMotionBlur},
-    {"Remove Depth of Field", Extras::Toggle::RemoveDofSpartan},
+    {"Motion Blur", Extras::Toggle::RemoveMotionBlur},
+    {"Depth of Field", Extras::Toggle::RemoveDofSpartan},
 };
 
 // The percentages (vibration, sharpening) move by this much.
@@ -161,15 +161,17 @@ void ToggleFpsCounter() {
 
 namespace Page {
 namespace {
-enum class Kind : u8 { Setting, Extra, Vibration, Sharpness, FpsCounter };
+// Effect: a switch whose On means the effect is drawn; the toggle behind it (and config.cfg) still says "remove".
+enum class Kind : u8 { Setting, Extra, Effect, Vibration, Sharpness, FpsCounter };
 struct Item { Kind kind; u32 id; };
 constexpr Item Option(Setting setting) { return {Kind::Setting, u32(setting)}; }
 constexpr Item Cheat(Extras::Toggle toggle) { return {Kind::Extra, u32(toggle)}; }
+constexpr Item Effect(Extras::Toggle toggle) { return {Kind::Effect, u32(toggle)}; }
 
 using Extras::Toggle;
 constexpr Item graphics[]{
     Option(Setting::Msaa), Option(Setting::Filtering), Option(Setting::PostEffects), Option(Setting::Scaler),
-    Option(Setting::Shadows), Cheat(Toggle::RemoveMotionBlur), Cheat(Toggle::RemoveDofSpartan),
+    Option(Setting::Shadows), Effect(Toggle::RemoveMotionBlur), Effect(Toggle::RemoveDofSpartan),
 };
 constexpr Item display[]{
     Option(Setting::Resolution), Option(Setting::Fps), Option(Setting::DisplayMode), Option(Setting::Vrr),
@@ -232,7 +234,7 @@ bool Selectable(u32 row) {
     const Item* item = ItemAt(row);
     if (!item) return false;
     if (item->kind == Kind::Setting) return !Locked(Setting(item->id), values, from_title);
-    return item->kind != Kind::Extra || Extras::Available(Toggle(item->id));
+    return (item->kind != Kind::Extra && item->kind != Kind::Effect) || Extras::Available(Toggle(item->id));
 }
 
 std::string Label(u32 row) {
@@ -248,6 +250,7 @@ std::string Label(u32 row) {
         reason = from_title ? Locked(Setting(item->id), values, true) : "Title menu only";
         break;
     case Kind::Extra:
+    case Kind::Effect:
         name = ExtraOf(item->id).name;
         if (!Extras::Available(Toggle(item->id))) reason = "Unavailable";
         break;
@@ -265,6 +268,7 @@ std::string Value(u32 row) {
     switch (item->kind) {
     case Kind::Setting: return UI::Tr(settings[item->id].values[values[item->id]]);
     case Kind::Extra: return UI::Tr(on_off_values[Extras::Available(Toggle(item->id)) && Extras::Enabled(Toggle(item->id))]);
+    case Kind::Effect: return UI::Tr(on_off_values[Extras::Available(Toggle(item->id)) && !Extras::Enabled(Toggle(item->id))]);
     case Kind::Vibration: return std::format("{}%", Extras::Vibration());
     case Kind::Sharpness: return std::format("{}%", Presenter::Sharpness());
     case Kind::FpsCounter: return UI::Tr(on_off_values[fps_counter]);
@@ -283,6 +287,7 @@ void Step(u32 row, bool forward, bool cycle) {
     switch (item.kind) {
     case Kind::Setting: Settings::Step(Setting(item.id), forward, values); break;
     case Kind::Extra:
+    case Kind::Effect:
         Extras::SetEnabled(Toggle(item.id), !Extras::Enabled(Toggle(item.id)));
         Extras::Save();
         break;
