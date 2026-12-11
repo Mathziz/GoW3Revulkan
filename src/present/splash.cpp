@@ -159,12 +159,12 @@ private:
         const float H = size.y, W = size.x;
         const float cqw = std::min(W / 100.0f, H / 56.25f);
 
-        // An obsidian scrim over the bottom of the screen carries the text.
-        const ImU32 c0 = IM_COL32(5, 1, 1, 0);
-        const ImU32 c1 = IM_COL32(5, 1, 1, 64);
-        const ImU32 c2 = IM_COL32(5, 1, 1, 166);
-        const ImU32 c3 = IM_COL32(5, 1, 1, 235);
-        const ImU32 c4 = IM_COL32(5, 1, 1, 255);
+        // A basalt scrim over the bottom of the screen carries the text.
+        const ImU32 c0 = UI::Fade(UI::Theme::Basalt, 0.0f);
+        const ImU32 c1 = UI::Fade(UI::Theme::Basalt, 0.25f);
+        const ImU32 c2 = UI::Fade(UI::Theme::Basalt, 0.65f);
+        const ImU32 c3 = UI::Fade(UI::Theme::Basalt, 0.92f);
+        const ImU32 c4 = UI::Theme::Basalt;
         const float scrim_top = H * 0.360f;
         list->AddRectFilledMultiColor({0, scrim_top}, {W, scrim_top + 0.128f * H}, c0, c0, c1, c1);
         list->AddRectFilledMultiColor({0, scrim_top + 0.128f * H}, {W, scrim_top + 0.243f * H}, c1, c1, c2, c2);
@@ -201,8 +201,8 @@ private:
         const float wordmark_x = (W - calc_w(wordmark_size, kWordmark)) * 0.5f;
         const float shadow = std::max(1.5f, 0.14f * cqw);
         list->AddText(font, wordmark_size, {wordmark_x + shadow, wordmark_y + shadow}, UI::Theme::Crimson, kWordmark);
-        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::Text, kWordmark);
-        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::Highlight, 1.4f);
+        list->AddText(font, wordmark_size, {wordmark_x, wordmark_y}, UI::Theme::Highlight, kWordmark);
+        UI::DrawGreekMeander(list, {(W - meander_w) * 0.5f, meander_y}, meander_w, meander_h, UI::Theme::Border, 1.4f);
         const char* subtitle = StartupTr("Compiling shaders");
         list->AddText(font, subtitle_size, {(W - calc_w(subtitle_size, subtitle)) * 0.5f, subtitle_y}, UI::Theme::TextSecondary, subtitle);
 
@@ -240,15 +240,15 @@ private:
                 if (right <= left) continue;
                 const auto color = [&](float x) {
                     const float a = opacity[i] + (opacity[i + 1] - opacity[i]) * ((x - from) / (to - from));
-                    return IM_COL32(255, 255, 255, static_cast<int>(255.0f * a));
+                    return UI::Fade(UI::Theme::Highlight, a);
                 };
                 const ImU32 g0 = color(left), g1 = color(right);
                 list->AddRectFilledMultiColor({left, bar_top}, {right, bar_bot}, g0, g1, g1, g0);
             }
             // A gold edge where the work is.
-            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::Text);
+            list->AddRectFilled({col_left + fill_w - std::max(1.5f, 0.12f * cqw), bar_top}, {col_left + fill_w, bar_bot}, UI::Theme::Highlight);
         }
-        list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::Highlight, 1.0f, 0, 1.5f);
+        list->AddRect({col_left, bar_top}, {col_left + col_w, bar_bot}, UI::Theme::Border, 0.0f, 0, 1.0f);
 
         // Below the bar: the estimate for the stage, or what it is doing.
         list->AddText(body, eta_size, {(W - body_w(eta_size, status)) * 0.5f, y_eta}, UI::Theme::Text, status);
@@ -278,11 +278,11 @@ private:
             if (hold >= 1.0f && Window::RequestJitRestart()) skipping = true;
         }
         const float thickness = std::max(2.0f, 0.2f * cqw);
-        list->AddCircle(center, ring, IM_COL32(201, 158, 75, 50), 48, thickness);
+        list->AddCircle(center, ring, UI::Fade(UI::Theme::Border, 0.5f), 48, thickness);
         if (hold > 0.0f) {
             constexpr float start = -1.5707963f;  // the top, filling clockwise
             list->PathArcTo(center, ring, start, start + 6.2831853f * hold, 48);
-            list->PathStroke(UI::Theme::Text, 0, thickness);
+            list->PathStroke(UI::Theme::Highlight, 0, thickness);
         }
         UI::DrawHint(list, center.x - glyph_w * 0.5f, center.y, radius, UI::PS4Symbol::Circle, nullptr, font, label_size);
         list->AddText(font, label_size, {center.x + ring + gap, center_y - label_size * 0.55f}, UI::Theme::Text, label);

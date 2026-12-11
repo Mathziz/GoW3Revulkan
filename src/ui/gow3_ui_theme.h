@@ -452,7 +452,7 @@ inline void DrawBasaltBackground(ImDrawList* list, ImVec2 pos, ImVec2 size) {
 
     // 2. Radial Crimson Underglow
     const ImVec2 center{pos.x + size.x * 0.35f, pos.y + size.y * 0.45f};
-    DrawSoftGlow(list, center, std::max(size.x, size.y) * 0.48f, IM_COL32(58, 15, 12, 0), 55.0f);
+    DrawSoftGlow(list, center, std::max(size.x, size.y) * 0.48f, Theme::Crimson & ~IM_COL32_A_MASK, 30.0f);
 
     // 3. Subtle Golden Veins
     // Drawn every frame of the startup screen: the points stay on the stack.
