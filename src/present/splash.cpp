@@ -206,10 +206,6 @@ private:
             list->AddText(face, px, {x, y}, color, text);
         };
 
-        // The port's name (not translated) above the brow.
-        const float wordmark_size = std::max(24.0f, 76.0f * s);
-        shadowed(font, wordmark_size, H * 0.215f - wordmark_size * 0.5f, UI::Theme::Text, "GOW III REVULKAN");
-
         const float col_w = std::min(W * 0.82f, 1100.0f * s);
         const float col_left = (W - col_w) * 0.5f;
         const float title_size = std::max(16.0f, 34.0f * s), subtitle_size = std::max(11.0f, 17.0f * s);
