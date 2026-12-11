@@ -17,6 +17,9 @@ enum class Phase { Waiting, Cache, Index, Recipes, Catalog, Variants, Pipelines,
 inline std::atomic<Phase> phase{Phase::Waiting};
 inline std::atomic<bool> has_pipelines_phase{false};
 inline std::atomic<std::uint64_t> cache_bytes_done{0}, cache_bytes_total{0};
+// Lock-free handoff to the splash (splash.cpp): SetPhase fills a phase's slot before the release store of `phase`, and each
+// phase is entered at most once, so a reader that acquires `phase` == p reads a slot no thread writes again. The reader
+// retries when `phase` moved during the read, which keeps the slot and the live counters of one phase together.
 inline ShaderCache::Progress phase_start[static_cast<unsigned>(Phase::Finished)]{};
 inline void SetPhase(Phase next) {
     if (next != Phase::Finished) phase_start[static_cast<unsigned>(next)] = ShaderCache::Instance().Snapshot();
