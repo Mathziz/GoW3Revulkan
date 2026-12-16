@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -32,14 +33,20 @@
 
 namespace Gow3::Splash {
 namespace {
-// The scene behind the screen: a 4K PNG embedded in the executable, decoded when the screen first draws and released with it.
-// #embed keeps the 7 MB out of a generated source; Clang 19 and later take it in C++ as an extension.
+#ifdef _WIN32
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 constexpr unsigned char kBackground[]{
 #embed "../../assets/splash_bg.jpg"
 };
 #pragma clang diagnostic pop
+#else
+extern "C" {
+extern const unsigned char gow3_splash_bytes[];
+extern const std::size_t gow3_splash_size;
+}
+const std::span<const unsigned char> kBackground{gow3_splash_bytes, gow3_splash_size};
+#endif
 
 // Before applying its saved preferences the guest opens the console's language WAD.
 const char* StartupTr(const char* english) { return UI::Tr(UI::StartupTextLanguage(), english); }

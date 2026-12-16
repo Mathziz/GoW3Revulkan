@@ -142,8 +142,19 @@ endfunction()
 # executable that holds the whole game. gow3_debug.cmd starts it with --debug.
 add_executable(gow3 WIN32 ${gow3_sources})
 gow3_version_resource(gow3 gow3.exe "GOW3ReVulkan native PC port runtime (Vulkan)")
-# The shader build screen embeds its background (#embed) and names the build in its footer; only its object depends on them.
-set_source_files_properties(${SRC}/present/splash.cpp PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/assets/splash_bg.jpg)
+# Keep the asset in read-only storage even with Clang 18 (no #embed).
+set(splash_image "${CMAKE_CURRENT_SOURCE_DIR}/assets/splash_bg.jpg")
+if(WIN32)
+    set_source_files_properties(${SRC}/present/splash.cpp PROPERTIES OBJECT_DEPENDS "${splash_image}")
+else()
+    find_program(NASM nasm REQUIRED)
+    set(splash_obj "${CMAKE_CURRENT_BINARY_DIR}/splash_bg.o")
+    add_custom_command(OUTPUT "${splash_obj}"
+        COMMAND "${NASM}" -f elf64 -o "${splash_obj}" "${SRC}/present/splash_bg.asm"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        DEPENDS "${SRC}/present/splash_bg.asm" "${splash_image}" VERBATIM)
+    target_sources(gow3 PRIVATE "${splash_obj}")
+endif()
 if(GOW3_VERSION_TEXT)
     set_source_files_properties(${SRC}/present/splash.cpp PROPERTIES COMPILE_DEFINITIONS "GOW3_VERSION_TEXT=\"${GOW3_VERSION_TEXT}\"")
 endif()
