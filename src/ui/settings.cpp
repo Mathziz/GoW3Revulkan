@@ -176,10 +176,11 @@ constexpr Item display[]{
     {Kind::Brightness, 0}, Option(Setting::Resolution), Option(Setting::Fps), Option(Setting::DisplayMode),
     Option(Setting::Vrr), Option(Setting::Vsync), Option(Setting::Reflex), {Kind::FpsCounter, 0},
 };
-constexpr Item graphics[]{
+constexpr Item image[]{
     Option(Setting::Msaa), Option(Setting::Filtering), Option(Setting::PostEffects), Option(Setting::Scaler),
-    {Kind::Sharpness, 0}, Option(Setting::Shadows), Effect(Toggle::RemoveMotionBlur), Effect(Toggle::RemoveDofSpartan),
+    {Kind::Sharpness, 0}, Option(Setting::Shadows),
 };
+constexpr Item effects[]{Effect(Toggle::RemoveMotionBlur), Effect(Toggle::RemoveDofSpartan), Cheat(Toggle::ReducedEffects)};
 constexpr Item controls[]{{Kind::Vibration, 0}, Option(Setting::ButtonIcons), Cheat(Toggle::AutoQte)};
 constexpr Item cheats[]{
     Cheat(Toggle::InfiniteHealth), Cheat(Toggle::InfiniteMagic), Cheat(Toggle::InfiniteItem), Cheat(Toggle::InfiniteRage),
@@ -187,15 +188,15 @@ constexpr Item cheats[]{
 };
 constexpr Item other[]{
     Option(Setting::SkipIntro), Option(Setting::SkipVideos), Option(Setting::Cinematics4K),
-    Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot), Cheat(Toggle::ReducedEffects),
+    Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot),
 };
 struct Category { const char* name; std::span<const Item> items; };
 constexpr Category categories[]{
-    {"Display", display}, {"Graphics", graphics}, {"Controls", controls}, {"Cheats", cheats}, {"Other", other},
+    {"Display", display}, {"Image", image}, {"Effects", effects}, {"Controls", controls}, {"Cheats", cheats}, {"Other", other},
 };
 // A page shows `count` categories starting at `first`; with more than one, row 0 picks the category.
 struct PageInfo { const char* name; u32 first, count; };
-constexpr PageInfo pages[kCount]{{"Display", 0, 1}, {"Graphics", 1, 1}, {"Extras", 2, 3}};
+constexpr PageInfo pages[kCount]{{"Display", 0, 1}, {"Graphics", 1, 2}, {"Extras", 3, 3}};
 static_assert(std::ranges::all_of(pages, [](const PageInfo& info) {
     return std::ranges::all_of(std::span(categories).subspan(info.first, info.count),
                                [&](const Category& c) { return c.items.size() + (info.count > 1) <= kRows; });
