@@ -154,7 +154,15 @@ Config LoadConfig(const std::filesystem::path& path, ConfigFile* found) {
         if (!valid) Log(std::format("Invalid or unsupported config option: {}={}; using default", key, value));
     }
     if (file.bad()) Log("Error reading config.cfg; unspecified options use defaults");
-    else state = ConfigFile::Loaded;
+    else {
+        state = ConfigFile::Loaded;
+        // Resolve missing keys only after parsing, independent of line order.
+        if (Resolutions[config.resolution].height == 1440) {
+            if (!seen.contains("msaa")) config.msaa = 1;
+            if (!seen.contains("anti_aliasing")) config.anti_aliasing = AntiAliasing::Gow3x2;
+            if (!seen.contains("anisotropy")) config.anisotropy = 4;
+        }
+    }
     return config;
 }
 

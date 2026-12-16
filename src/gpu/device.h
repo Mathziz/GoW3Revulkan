@@ -72,6 +72,7 @@ std::string MissingExtensions(VkPhysicalDevice pd);
 // switches off whatever it lacks instead of failing with VK_ERROR_FEATURE_NOT_PRESENT (-8); these are the ones with a fallback
 // at the point of use. Every flag is true until CreateDevice has run.
 struct DeviceFeatures {
+    bool sampler_anisotropy = true;
     bool sampler_filter_minmax = true;      // S# MIN/MAX reduction filters; without it the sampler averages (weighted average)
     bool sampler_mirror_clamp = true;       // MIRROR_CLAMP_TO_EDGE addressing; without it MIRRORED_REPEAT is used
     bool occlusion_query_precise = true;    // exact sample counts; without it the query only tells whether anything passed

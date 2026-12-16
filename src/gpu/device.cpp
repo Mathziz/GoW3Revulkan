@@ -454,6 +454,7 @@ DroppedFeatures DropUnsupportedFeatures(VkPhysicalDevice pd, VkPhysicalDeviceFea
     KEEP(cr, hcr, conditionalRendering, false);
     KEEP(dcc, hdcc, depthClipControl, false);
 #undef KEEP
+    caps.sampler_anisotropy = f.samplerAnisotropy;
     caps.sampler_filter_minmax = f12.samplerFilterMinmax;
     caps.sampler_mirror_clamp = f12.samplerMirrorClampToEdge;
     caps.occlusion_query_precise = f.occlusionQueryPrecise;

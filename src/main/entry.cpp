@@ -68,8 +68,11 @@ void ApplyTierPreset(Gow3::Config& config, Gpu::GpuTier tier) {
     static_assert(Gow3::Resolutions[kResolution1440p].height == 1440);
     const bool low = tier == Gpu::GpuTier::Low;
     config.resolution = tier == Gpu::GpuTier::High ? kResolution1440p : Gow3::NativeResolution;
-    config.msaa = low ? 1 : 2;
-    config.anti_aliasing = low ? Gow3::AntiAliasing::Gow3x4 : Gow3::AntiAliasing::None;
+    // Keep Low at native resolution. Use the same post-AA preset when it moves to 1440p.
+    const bool balanced = low || config.resolution == kResolution1440p;
+    config.msaa = balanced ? 1 : 2;
+    config.anti_aliasing = balanced ? Gow3::AntiAliasing::Gow3x2 : Gow3::AntiAliasing::None;
+    config.anisotropy = balanced ? 4 : 0;
     config.vsync = Gow3::VSync::Fifo;
     Gow3::Log(std::format("First boot: {} presets ({}, MSAA {}x)", Gpu::GpuTierName(tier), Gow3::Resolutions[config.resolution].name, config.msaa));
 }

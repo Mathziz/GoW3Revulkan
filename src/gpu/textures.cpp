@@ -2686,6 +2686,7 @@ u32 Renderer::Impl::Sampler(const u32* s) {
     ci.minLod = float(r0 >> 32 & 0xFFF) / 256.0f, ci.maxLod = float(r0 >> 44 & 0xFFF) / 256.0f;
     if (anisotropy > 1 && (mag & 1) && (min & 1) && mip == 2 && !compare && !reduction && ci.maxLod > ci.minLod)
         ci.anisotropyEnable = VK_TRUE, ci.maxAnisotropy = anisotropy;
+    if (!features.sampler_anisotropy) ci.anisotropyEnable = VK_FALSE;
     if (const char* f = DebugOption("GOW3_FORCE_LOD")) ci.minLod = ci.maxLod = std::strtof(f, nullptr);  // diagnostic: one mip only
     const u32 border = r1 >> 62;
     ci.borderColor = border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
