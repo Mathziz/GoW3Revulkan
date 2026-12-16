@@ -157,6 +157,17 @@ bool Renderer::Impl::ShouldSkipMotionBlur(const CpuRead& cpu) {
     mb_seen_blur = false;
     return skip;
 }
+
+// TEMP: the draws of GOW3_EFFECT_SKIP's pixel program, where skipping one changes nothing but the picture (no query counts it).
+bool Renderer::Impl::ShouldSkipEffect(const CpuRead& cpu) {
+    if (!effect_skip) return false;
+    const u32 mode = ctx[0x202] >> 4 & 7;
+    const u64 ps_addr = (u64)(sh[0x08] | (u64)sh[0x09] << 32) << 8;
+    if (mode != 1 || (ctx[0x000] & 3) || !ps_addr || query_open || query_next != ~0u || pred) return false;
+    auto [it, fresh] = orb_hash_cache.try_emplace(ps_addr, 0);
+    if (fresh) it->second = OrbShaderHash(ps_addr, cpu);
+    return it->second == effect_skip;
+}
 // Where a descriptor or pointer of `n` dwords lies: Renderer::Impl::Locate (renderer_impl.h).
 static std::span<const u32> FetchProgram(u64 addr, const CpuRead& cpu) {
     for (u32 i = 0; i < 0x100; ++i) {

@@ -10,6 +10,7 @@
 #include <deque>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -133,6 +134,8 @@ struct Renderer::Impl {
     // GOW3_ALPHA_KILL=0 turns the alpha-kill programs' discard off draw by draw (their enable word): SPIR-V and keys stay
     // the same, so the AOT's kept keys hold for either setting.
     static inline const bool alpha_kill_enabled = [] { const char* e = std::getenv("GOW3_ALPHA_KILL"); return !e || std::strcmp(e, "0"); }();
+    // TEMP: GOW3_EFFECT_SKIP=<OrbShdr hex> skips that pixel program's draws (ShouldSkipEffect), to see which layer it draws.
+    static inline const u64 effect_skip = [] { const char* e = std::getenv("GOW3_EFFECT_SKIP"); return e ? u64(std::strtoull(e, nullptr, 16)) : 0; }();
     bool blend_interlock = false;
     DynamicCaps caps{};
     bool skip_motion_blur = false;
@@ -155,6 +158,8 @@ struct Renderer::Impl {
     std::unordered_map<u64, u64> orb_hash_cache;
     static u64 OrbShaderHash(u64 prog, const CpuRead& cpu);
     bool ShouldSkipMotionBlur(const CpuRead& cpu);
+    bool ShouldSkipEffect(const CpuRead& cpu);
+    void LogEffectProgram(u64 ps_addr, const CpuRead& cpu, size_t sampled_targets);
     VkDevice dev = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     u32 family = 0;
@@ -293,7 +298,7 @@ struct Renderer::Impl {
     std::mutex note_lock, bind_lock, stage_lock;
     // Stats counters: a recording block counts in its thread and adds the counts once at its end (a counter line written
     // by every thread on every draw stalls them all).
-    static inline thread_local u64 counts[11]{};  // Stats::draws through Stats::alpha_kill, in field order
+    static inline thread_local u64 counts[11 + kAlphaKillOffReasons]{};  // Stats::draws through Stats::alpha_kill_off, in field order
     void Count(u64& c, u64 n = 1) {
         if (const size_t k = &c - &stats.draws; in_worker && k < std::size(counts)) counts[k] += n;
         else std::atomic_ref(c).fetch_add(n, std::memory_order_relaxed);

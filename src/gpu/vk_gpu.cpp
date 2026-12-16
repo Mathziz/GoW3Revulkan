@@ -491,6 +491,41 @@ void Renderer::Impl::CopyQueries(std::pair<u32, u32> range) {
 
 // ---- Draw and dispatch recording ----
 
+// TEMP (debug runs): once per alpha-kill program, what its pixels read: the screen position inputs (the translator's layout,
+// SPI_PS_INPUT_ADDR where set, else SPI_PS_INPUT_ENA) and each texture slot's T#, marked RT where a render target lives at
+// its base. Says whether drawing its effects at half resolution would need FragCoord scaled or a depth texture resampled.
+void Renderer::Impl::LogEffectProgram(u64 ps_addr, const CpuRead& cpu, size_t sampled_targets) {
+    static std::mutex lock;
+    static std::unordered_set<u64> seen;
+    const u64 orb_hash = OrbShaderHash(ps_addr, cpu);
+    {
+        std::scoped_lock hold(lock);
+        if (!seen.insert(orb_hash).second) return;
+    }
+    static constexpr u32 kPosFloatFirst = 8, kPosFixed = 15;  // SPI_PS_INPUT_ENA: POS_X_FLOAT..POS_W_FLOAT, POS_FIXED_PT
+    // T#: base in 256-byte units (40 bits), data and number formats, width and height minus one.
+    static constexpr u32 kBaseShift = 8, kBaseHiMask = 0x3F, kDfmtShift = 20, kDfmtMask = 0x3F, kNfmtShift = 26, kNfmtMask = 0xF;
+    static constexpr u32 kSizeMask = 0x3FFF, kHeightShift = 14;
+    const u32 layout = prep.in.ps_input_addr ? prep.in.ps_input_addr : prep.in.ps_input_ena;
+    std::string pos;
+    for (u32 k = 0; k < 4; ++k) pos += layout >> (kPosFloatFirst + k) & 1 ? "xyzw"[k] : '-';
+    std::string line = std::format("TEMP effect ps {:016x} ena {:#x} addr {:#x} pos {} fixed {} rts {}", orb_hash, prep.in.ps_input_ena,
+                                   prep.in.ps_input_addr, pos, layout >> kPosFixed & 1, sampled_targets);
+    std::scoped_lock res(res_lock);
+    for (size_t s = 0; prep.slots && s < prep.slots->size() && s < prep.desc.size(); ++s) {
+        if ((*prep.slots)[s].kind != Gcn::SlotKind::Texture) continue;
+        const u32* t = prep.desc[s];
+        if (!t) {
+            line += std::format(" | T{} unreadable", s);
+            continue;
+        }
+        const u64 base = ((u64)t[0] | (u64)(t[1] & kBaseHiMask) << 32) << kBaseShift;
+        line += std::format(" | T{} {:x} {}x{} fmt {}/{}{}", s, base, (t[2] & kSizeMask) + 1, (t[2] >> kHeightShift & kSizeMask) + 1,
+                            t[1] >> kDfmtShift & kDfmtMask, t[1] >> kNfmtShift & kNfmtMask, target_at.contains(base) ? " RT" : "");
+    }
+    Gow3::Log(line);
+}
+
 void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
     RenderProbe::DrawScope draw_time;
     FlushStores();
@@ -773,12 +808,26 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         const bool alpha_kept = !(mask0 & VK_COLOR_COMPONENT_A_BIT) ||
                                 (BlendOp(af0) == VK_BLEND_OP_ADD &&
                                  (BlendFactor(ad0) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || BlendFactor(ad0) == VK_BLEND_FACTOR_ONE));
-        const bool gate = alpha_kill_enabled && mode == 1 && color[0] && ColorFormat(info0) == VK_FORMAT_R8G8B8A8_UNORM &&
-                          std::none_of(color + 1, color + 8, [](const Target* t) { return t != nullptr; }) && (bc0 >> 30 & 1) && color_blend &&
-                          alpha_kept && !z_write && !st_can_write && !db_clear && !(ctx[0x2DC] & 1) && query_next == ~0u && query_on == ~0u &&
-                          !query_open;
+        const AlphaKillOff off = !alpha_kill_enabled ? AlphaKillOff::Disabled
+                                 : mode != 1 ? AlphaKillOff::Mode
+                                 : !color[0] || ColorFormat(info0) != VK_FORMAT_R8G8B8A8_UNORM ? AlphaKillOff::Format
+                                 : std::any_of(color + 1, color + 8, [](const Target* t) { return t != nullptr; }) ? AlphaKillOff::Targets
+                                 : !(bc0 >> 30 & 1) ? AlphaKillOff::NoBlend
+                                 : !color_blend ? AlphaKillOff::ColorBlend
+                                 : !alpha_kept ? AlphaKillOff::AlphaBlend
+                                 : z_write ? AlphaKillOff::DepthWrite
+                                 : st_can_write ? AlphaKillOff::StencilWrite
+                                 : db_clear ? AlphaKillOff::DepthClear
+                                 : (ctx[0x2DC] & 1) ? AlphaKillOff::AlphaToMask
+                                 : query_next != ~0u || query_on != ~0u || query_open ? AlphaKillOff::Query
+                                 : AlphaKillOff::None;
+        const bool gate = off == AlphaKillOff::None;
         ps_table.push_back(gate ? 1u : 0u);
-        GOW3_DIAG Count(stats.alpha_kill[gate]);
+        GOW3_DIAG {
+            Count(stats.alpha_kill[gate]);
+            if (!gate) Count(stats.alpha_kill_off[size_t(off)]);
+            if (ps) LogEffectProgram(ps_addr, cpu, draw_rts.size() - vs_rts);
+        }
     }
     if (blend_mode) {
         ps_table.push_back(blend_element);
@@ -1754,7 +1803,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             case 0x27:
             case 0x2D:
             case 0x35:
-                if (r.ShouldSkipMotionBlur(cpu)) {
+                if (r.ShouldSkipMotionBlur(cpu) || r.ShouldSkipEffect(cpu)) {
                     r.Count(r.stats.skipped);
                     break;
                 }
@@ -1824,7 +1873,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         r.Walk(chain, {0, 0}, end, [&](u32 op, const u32* b, size_t si, size_t i) {
             if (Impl::Effect(op)) return r.Collect(op, b);
             const bool draw = op == 0x27 || op == 0x2D || op == 0x35;
-            if (draw && r.ShouldSkipMotionBlur(cpu)) {
+            if (draw && (r.ShouldSkipMotionBlur(cpu) || r.ShouldSkipEffect(cpu))) {
                 r.skipped_draws.push_back({si, i});
                 r.Count(r.stats.skipped);
                 return;
