@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "gpu/shaders/shader_aot.h"
 #include <cstdarg>
+#include <cstdlib>
+#include <memory>
+#include <string_view>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -635,6 +638,9 @@ void Renderer::Impl::AotBuild() {
             for (size_t i = 0; i < compute_keys.size() + pl_jobs.size(); ++i) cache.PipelineQueued();
 
         struct AotCleanup {
+            explicit AotCleanup(VkDevice device) : dev(device) {}
+            AotCleanup(const AotCleanup&) = delete;
+            AotCleanup& operator=(const AotCleanup&) = delete;
             VkDevice dev;
             std::unordered_map<u64, VkPipeline> prerast, frag, foi;
             std::unordered_map<u64, VkShaderModule> mods;
@@ -644,7 +650,9 @@ void Renderer::Impl::AotBuild() {
                 for (auto& [k, p] : foi) if (p) vkDestroyPipeline(dev, p, nullptr);
                 for (auto& [k, m] : mods) if (m) vkDestroyShaderModule(dev, m, nullptr);
             }
-        } temp{dev};
+        };
+        auto owner = std::make_unique<AotCleanup>(dev);
+        auto& temp = *owner;
         std::mutex aot_lock;
         std::once_flag aot_begin_once;
         std::atomic<u32> cs_cached{0}, cs_compiled{0}, cs_failed{0};
@@ -877,7 +885,27 @@ void Renderer::Impl::AotBuild() {
                 compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
         pl_check_clean = pl_compiled == 0 && pl_skipped == 0 && pl_failed == 0 && cs_compiled == 0 && cs_failed == 0;
-        t_cleanup = Clock::now();  // the scope's end destroys the check's libraries and modules
+        t_cleanup = Clock::now();
+        // Both parallel() groups have joined. Only private check libraries and modules
+        // move to the worker. No runtime pipelines, cache, renderer or stack references.
+        const size_t libraries = temp.prerast.size() + temp.frag.size() + temp.foi.size();
+        const size_t modules = temp.mods.size();
+        const char* option = std::getenv("GOW3_ASYNC_AOT_CLEANUP");
+        if ((libraries || modules) && pl_check.vendor_id == 0x10de && (!option || std::string_view(option) == "1")) {
+            try {
+                aot_cleanup = std::jthread([batch = std::move(owner), libraries, modules]() mutable {
+                    const auto start = Clock::now();
+                    batch.reset();
+                    const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                    try {
+                        Say("AOT: async cleanup %.0f ms (%zu libraries, %zu modules)\n", elapsed, libraries, modules);
+                    } catch (...) {}  // Logging cannot abort a completed cleanup.
+                });
+            } catch (const std::exception&) {
+                // A failed launch destroys the owning closure on this thread.
+                Say("AOT: cleanup worker unavailable, released synchronously\n");
+            }
+        }
     }
     const Clock::time_point t_keys = Clock::now();
 
