@@ -351,7 +351,8 @@ void GameController::ConnectController(SDL_Gamepad* pad) {
     std::lock_guard device{m_device_mutex};
     const auto type = pad ? SDL_GetRealGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
     m_allow_background = EmulatorSettings.IsBackgroundControllerInput();
-    m_probe_xinput = !pad || type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE;
+    m_probe_xinput = !pad || type == SDL_GAMEPAD_TYPE_UNKNOWN || type == SDL_GAMEPAD_TYPE_STANDARD ||
+                     type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE;
     const auto route = pad && m_probe_xinput ? SDL_GetGamepadID(pad) : 0u;
     m_retry_at = 0;
     m_slot = -1;
