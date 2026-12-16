@@ -25,6 +25,7 @@ enum class Toggle : size_t {
     AutoQte,
     RemoveMotionBlur,
     RemoveDofSpartan,
+    ReducedEffects,
     Count
 };
 

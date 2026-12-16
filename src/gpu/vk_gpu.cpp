@@ -797,6 +797,7 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         draw_rts.resize(vs_rts);
         ps = Shader(Gcn::Stage::Pixel, ps_addr, &sh[0x0C], cpu, sh[0x0A], sh[0x0B], unused, rect, ps_table);
     }
+    const bool heavy_effect = ps_addr && prep.heavy_effect;  // prep is the PS's until the next Shader call
     // An alpha-kill program reads its enable word wherever it may discard (never with the interlock's blend), so the word is
     // always there. On only where a fragment under half an 8-bit step of alpha changes nothing: one UNORM8 target (an sRGB
     // one blends linear, where a step near black is wider), color blended SRC_ALPHA over 1 - SRC_ALPHA or ONE, an alpha
@@ -1173,11 +1174,19 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         }
     }
     if (backstop_read) return stores.clear(), Count(stats.skipped), Note("draw skipped: no video memory for the mirror pages it reads");
+    // Reduced Effects: whole quads only, never where a query or a predicate the game reads would count fewer samples.
+    const u32 count = op == 0x2D ? (rect_vs ? 4 : b[0]) : op == 0x27 ? b[3] : b[2];
+    u32 drawn = count;
+    if (reduced_effects && heavy_effect && prim == 4 && mode == 1 && count >= kQuadIndices && count % kQuadIndices == 0 && !query_open &&
+        query_next == ~0u && query_on == ~0u && !pred) {
+        drawn = std::max(count / kQuadIndices / kReducedEffectDivisor, 1u) * kQuadIndices;
+        GOW3_DIAG Count(stats.reduced_effect_cuts[0]), Count(stats.reduced_effect_cuts[1], (count - drawn) / kQuadIndices);
+    }
     auto issue = [&] {
         RenderProbe::Scope issue_time(RenderProbe::Issue);
         RenderProbe::Cmd(RenderProbe::DrawCall);
-        if (op == 0x2D) vkCmdDraw(cmd, rect_vs ? 4 : b[0], inst, 0, 0);
-        else vkCmdDrawIndexed(cmd, op == 0x27 ? b[3] : b[2], inst, first_index, (int)ctx[0x102], 0);
+        if (op == 0x2D) vkCmdDraw(cmd, drawn, inst, 0, 0);
+        else vkCmdDrawIndexed(cmd, drawn, inst, first_index, (int)ctx[0x102], 0);
     };
     // The mesh query its dump left for this draw begins here, inside the pass; a predicated draw runs on its query's count.
     if (query_next != ~0u) EndQuery(), vkCmdBeginQuery(cmd, query_pool, slot * kQueries + query_next, 0), query_on = std::exchange(query_next, ~0u);
@@ -1683,6 +1692,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     Impl& r = *d;
     r.skip_motion_blur = Gow3::Extras::Enabled(Gow3::Extras::Toggle::RemoveMotionBlur);
     r.skip_dof_spartan = Gow3::Extras::Enabled(Gow3::Extras::Toggle::RemoveDofSpartan);
+    r.reduced_effects = Gow3::Extras::Enabled(Gow3::Extras::Toggle::ReducedEffects);
     r.mb_seen_blur = false;
     r.skipped_draws.clear();
     r.orb_hash_cache.clear();

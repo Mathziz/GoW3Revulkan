@@ -140,6 +140,10 @@ struct Renderer::Impl {
     DynamicCaps caps{};
     bool skip_motion_blur = false;
     bool skip_dof_spartan = false;
+    // Reduced Effects (Extras::Toggle::ReducedEffects): the heavy effect program's sprites, each a quad of two triangles in a
+    // list, are drawn only up to the first 1 / kReducedEffectDivisor of them.
+    bool reduced_effects = false;
+    static constexpr u32 kQuadIndices = 6, kReducedEffectDivisor = 2;
     // Shadows off (SetShadows): the projection draws (ShadowProjection) are skipped, and so are the depth-only draws into the
     // atlas they sample (its last two bases, learned from them): the atlas keeps its clear, which every receiver reads as lit.
     bool shadows_off = false;
@@ -298,7 +302,7 @@ struct Renderer::Impl {
     std::mutex note_lock, bind_lock, stage_lock;
     // Stats counters: a recording block counts in its thread and adds the counts once at its end (a counter line written
     // by every thread on every draw stalls them all).
-    static inline thread_local u64 counts[11 + kAlphaKillOffReasons]{};  // Stats::draws through Stats::alpha_kill_off, in field order
+    static inline thread_local u64 counts[13 + kAlphaKillOffReasons]{};  // Stats::draws through Stats::reduced_effect_cuts, in field order
     void Count(u64& c, u64 n = 1) {
         if (const size_t k = &c - &stats.draws; in_worker && k < std::size(counts)) counts[k] += n;
         else std::atomic_ref(c).fetch_add(n, std::memory_order_relaxed);
@@ -977,6 +981,7 @@ struct Renderer::Impl {
         Gcn::Input in;
         bool motion_blur = false;
         bool alpha_kill = false;  // Gcn::AlphaKillCodeHash: its draw table ends with the discard's enable word
+        bool heavy_effect = false;  // Gcn::HeavyEffectCodeHash: Reduced Effects halves its draws' quads
         bool stencil_resolve = false;
         bool dof_composite = false;
         bool linear_copy = false;

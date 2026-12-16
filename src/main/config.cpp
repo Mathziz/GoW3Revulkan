@@ -150,6 +150,8 @@ Config LoadConfig(const std::filesystem::path& path, ConfigFile* found) {
             valid = Boolean(value, config.remove_motion_blur);
         } else if (key == "remove_dof_spartan") {
             valid = Boolean(value, config.remove_dof_spartan);
+        } else if (key == "reduced_effects") {
+            valid = Boolean(value, config.reduced_effects);
         }
         if (!valid) Log(std::format("Invalid or unsupported config option: {}={}; using default", key, value));
     }
@@ -215,7 +217,7 @@ void WriteConfigValues(const std::filesystem::path& path,
     } catch (...) { std::filesystem::remove(temporary); throw; }
 }
 
-std::array<std::pair<std::string_view, std::string>, 11> ExtrasValues(const Config& config) {
+std::array<std::pair<std::string_view, std::string>, 12> ExtrasValues(const Config& config) {
     const auto flag = [](bool value) { return value ? "true" : "false"; };
     return {{
         {"vibration", std::to_string(config.vibration)},
@@ -229,6 +231,7 @@ std::array<std::pair<std::string_view, std::string>, 11> ExtrasValues(const Conf
         {"cheat_auto_qte", flag(config.cheat_auto_qte)},
         {"remove_motion_blur", flag(config.remove_motion_blur)},
         {"remove_dof_spartan", flag(config.remove_dof_spartan)},
+        {"reduced_effects", flag(config.reduced_effects)},
     }};
 }
 std::vector<std::pair<std::string_view, std::string>> MenuValues(const Config& config) {

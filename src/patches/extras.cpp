@@ -342,6 +342,7 @@ constexpr ToggleBinding kBindings[]{
     {Toggle::AutoQte, &Config::cheat_auto_qte},
     {Toggle::RemoveMotionBlur, &Config::remove_motion_blur},
     {Toggle::RemoveDofSpartan, &Config::remove_dof_spartan},
+    {Toggle::ReducedEffects, &Config::reduced_effects},
 };
 
 } // namespace
@@ -400,6 +401,7 @@ void InstallHooks(Core::Module& eboot) {
     // Renderer-backed toggles are always available.
     g_available[size_t(Toggle::RemoveMotionBlur)].store(true, std::memory_order_relaxed);
     g_available[size_t(Toggle::RemoveDofSpartan)].store(true, std::memory_order_relaxed);
+    g_available[size_t(Toggle::ReducedEffects)].store(true, std::memory_order_relaxed);
 
     if (!eboot.memory) return;
     void* stub_mem = nullptr;

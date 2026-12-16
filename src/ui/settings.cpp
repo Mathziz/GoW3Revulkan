@@ -79,6 +79,7 @@ constexpr ExtraItem extras[]{
     {"Automatic QTE", Extras::Toggle::AutoQte},
     {"Motion Blur", Extras::Toggle::RemoveMotionBlur},
     {"Depth of Field", Extras::Toggle::RemoveDofSpartan},
+    {"Reduced Effects", Extras::Toggle::ReducedEffects},
 };
 
 // The percentages (vibration, sharpening) move by this much.
@@ -186,7 +187,7 @@ constexpr Item cheats[]{
 };
 constexpr Item other[]{
     Option(Setting::SkipIntro), Option(Setting::SkipVideos), Option(Setting::Cinematics4K),
-    Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot),
+    Option(Setting::Mechanism), Option(Setting::Recompilation), Option(Setting::LazyAot), Cheat(Toggle::ReducedEffects),
 };
 struct Category { const char* name; std::span<const Item> items; };
 constexpr Category categories[]{

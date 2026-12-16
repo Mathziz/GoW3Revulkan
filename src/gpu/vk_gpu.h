@@ -76,6 +76,7 @@ struct Stats {
     std::uint64_t validation = 0;
     std::uint64_t alpha_kill[2] = {};  // TEMP (debug runs): alpha-kill draws with the discard off (0) or on (1)
     std::uint64_t alpha_kill_off[kAlphaKillOffReasons] = {};  // TEMP (debug runs): gate=0 draws by AlphaKillOff
+    std::uint64_t reduced_effect_cuts[2] = {};  // TEMP (debug runs): Reduced Effects draws cut, and the quads they left out
     double record_ms = 0, gpu_ms = 0;  // last Submit: CPU until the queue submit, then the wait for the GPU
     // Debug: last Submit's phases (setup, walk, blocks, tail, xfer submit, fence, readback, submit), the frame before's GPU
     // time (xfer, copy, render, readback copy), MB staged and textures uploaded.

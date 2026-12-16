@@ -96,6 +96,7 @@ struct Config {
     bool cheat_auto_qte = false;
     bool remove_motion_blur = false;
     bool remove_dof_spartan = false;
+    bool reduced_effects = false;
 };
 // What LoadConfig found at the path: nothing (a first boot), a file read to its end (invalid options use their defaults), or
 // something it could not read, which stays as it is.

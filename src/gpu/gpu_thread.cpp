@@ -415,6 +415,12 @@ void LogTempStats() {
         }
         for (int k = 0; k < 2; ++k) alpha_kill_seen[k] = s.alpha_kill[k];
         std::copy(std::begin(s.alpha_kill_off), std::end(s.alpha_kill_off), alpha_kill_off_seen);
+        // Reduced Effects this second: the heavy effect program's draws cut, and the quads they left out.
+        static std::uint64_t reduced_effect_seen[2];
+        if (s.reduced_effect_cuts[0] != reduced_effect_seen[0])
+            Log(std::format("TEMP reduced effects: draws {} quads cut {}", s.reduced_effect_cuts[0] - reduced_effect_seen[0],
+                            s.reduced_effect_cuts[1] - reduced_effect_seen[1]));
+        std::copy(std::begin(s.reduced_effect_cuts), std::end(s.reduced_effect_cuts), reduced_effect_seen);
     }
     std::fill(std::begin(temp_render_ms), std::end(temp_render_ms), 0.0);
     temp_t = {}, temp_waits = {};
