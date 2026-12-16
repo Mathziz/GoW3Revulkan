@@ -93,6 +93,27 @@ bool IsSupportedEboot(const std::filesystem::path& path) {
     });
 }
 
+// Experimental. The guest opens the stream before it creates its frame queue.
+// Exercise its missing-stream path without changing any file or decoder result.
+static bool HideOpeningCredits(std::string_view relative) {
+    const auto matches = [relative](std::string_view upper) {
+        return relative.size() == upper.size() &&
+               std::equal(relative.begin(), relative.end(), upper.begin(), [](unsigned char c, char expected) {
+                   return (c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c) == expected;
+               });
+    };
+    if (!matches("EXEC/CINEMATICS/OPENINGCREDITS.BSF") &&
+        !matches("EXEC/CINEMATICS/4K/OPENINGCREDITS.BSF")) return false;
+
+    // One checkpoint per process, even if the game retries from another thread.
+    static const bool hidden = [] {
+        Log("skip_videos: OPENINGCREDITS.BSF hidden at the first VFS lookup");
+        FlushCriticalLog();
+        return true;
+    }();
+    return hidden;
+}
+
 void ApplyGamePatches(Core::Module& eboot, const Config& config) {
     std::vector<MemoryPatch> patches;
     const auto value = [&](u64 rva, u32 original, u32 replacement, u32 size = 4) {
@@ -180,6 +201,9 @@ void ApplyGamePatches(Core::Module& eboot, const Config& config) {
         value(0x1f2c07, 0x980000, 0x900000);
     }
     MemoryPatcher(eboot).Apply(patches);
+    // Keep the original X-button patch for all other movies.
+    Common::Singleton<Core::FileSys::MntPoints>::Instance()->SetGameFileFilter(
+        config.skip_videos ? HideOpeningCredits : nullptr);
     if (DebugEnabled()) Log(std::format("Applied {} game patch sites: {} at {:.2f} fps; 64 manual saves", patches.size(), resolution.name, GameFrameRate(config.fps)));
 }
 }

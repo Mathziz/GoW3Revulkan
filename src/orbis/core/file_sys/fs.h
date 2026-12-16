@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 #include "orbis/common/io_file.h"
@@ -38,11 +39,13 @@ inline constexpr bool NeedsCaseInsensitiveSearch = true;
 class MntPoints {
 public:
     static bool ignore_game_patches;
+    using HideFile = bool (*)(std::string_view relative_path);
     struct MntPair {
         std::filesystem::path host_path;
         std::string mount; // e.g /app0
         bool read_only;
         std::vector<std::shared_ptr<IBackend>> backends;
+        HideFile hide = nullptr;
     };
 
     enum class HostPathType {
@@ -61,6 +64,8 @@ public:
                bool read_only = false);
     void Unmount(const std::string& guest_folder);
     void UnmountAll();
+    // Only the two game mounts already installed at startup, including overlays.
+    void SetGameFileFilter(HideFile hide);
 
     std::filesystem::path GetHostPath(std::string_view guest_directory,
                                       bool* is_read_only = nullptr,

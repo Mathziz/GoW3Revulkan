@@ -134,6 +134,13 @@ void MntPoints::UnmountAll() {
     m_mnt_pairs.clear();
 }
 
+void MntPoints::SetGameFileFilter(HideFile hide) {
+    std::scoped_lock lock{m_mutex};
+    for (auto& mount : m_mnt_pairs) {
+        if (mount.mount == "/app0" || mount.mount == "/hostapp") mount.hide = hide;
+    }
+}
+
 std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_read_only,
                                              HostPathType path_type) {
     // Evil games like Turok2 pass double slashes e.g /app0//game.kpf
@@ -184,6 +191,7 @@ std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_rea
 
     // Remove device (e.g /app0) from path to retrieve relative path.
     const auto rel_path = std::string_view{corrected_path}.substr(mount->mount.size() + 1);
+    if (mount->hide && mount->hide(rel_path)) return {};
     host_path /= rel_path;
     patch_path /= rel_path;
     mods_path /= rel_path;
@@ -326,7 +334,8 @@ void MntPoints::IterateDirectory(std::string_view guest_directory,
     if (!mount || mount->backends.empty()) {
         return;
     }
-    const auto rel = std::string{RelativeToMount(corrected, *mount)};
+    auto rel = std::string{RelativeToMount(corrected, *mount)};
+    if (mount->hide && rel.ends_with('/')) rel.pop_back();
 
     const auto& base_backend = mount->backends.back();
     std::filesystem::path base_host;
@@ -343,6 +352,7 @@ void MntPoints::IterateDirectory(std::string_view guest_directory,
     const auto resolve =
         [&](const std::string& leaf) -> std::optional<std::pair<std::filesystem::path, bool>> {
         const std::string entry_rel = rel.empty() ? leaf : rel + "/" + leaf;
+        if (mount->hide && mount->hide(entry_rel)) return std::nullopt;
         for (const auto& b : mount->backends) {
             if (!b->Exists(entry_rel)) {
                 continue;
@@ -403,6 +413,7 @@ bool MntPoints::Exists(std::string_view guest_path) {
         return false;
     }
     const auto rel = RelativeToMount(*corrected, *mount);
+    if (mount->hide && mount->hide(rel)) return false;
     for (const auto& backend : mount->backends) {
         if (backend->Exists(rel)) {
             return true;
@@ -421,6 +432,7 @@ bool MntPoints::IsDirectory(std::string_view guest_path) {
         return false;
     }
     const auto rel = RelativeToMount(*corrected, *mount);
+    if (mount->hide && mount->hide(rel)) return false;
     for (const auto& backend : mount->backends) {
         if (backend->Exists(rel)) {
             return backend->IsDirectory(rel);
@@ -449,6 +461,7 @@ std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,
         return nullptr;
     }
     const auto rel = RelativeToMount(*corrected, *mount);
+    if (mount->hide && mount->hide(rel)) return nullptr;
     const std::string rel_copy{rel};
 
     if (mode == Common::FS::FileAccessMode::Create) {
@@ -473,7 +486,8 @@ std::unique_ptr<IDirectory> MntPoints::OpenDir(std::string_view guest_path) {
         return nullptr;
     }
     const auto rel = RelativeToMount(*corrected, *mount);
-    const std::string rel_copy{rel};
+    std::string rel_copy{rel};
+    if (mount->hide && rel_copy.ends_with('/')) rel_copy.pop_back();
     std::vector<DirEntry> entries;
     std::unordered_set<std::string> seen;
     bool found = false;
@@ -488,6 +502,7 @@ std::unique_ptr<IDirectory> MntPoints::OpenDir(std::string_view guest_path) {
         }
         DirEntry entry;
         while (dir->Next(entry)) {
+            if (mount->hide && mount->hide(rel_copy.empty() ? entry.name : rel_copy + "/" + entry.name)) continue;
             const auto key = NeedsCaseInsensitiveSearch ? Common::ToLower(entry.name) : entry.name;
             if (!seen.insert(key).second) {
                 continue;
