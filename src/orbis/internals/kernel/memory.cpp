@@ -21,6 +21,7 @@
 #include "orbis/internals/libs.h"
 #include "orbis/core/linker.h"
 #include "orbis/core/memory.h"
+#include "main/host.h"
 
 namespace Libraries::Kernel {
 
@@ -74,6 +75,9 @@ s32 PS4_SYSV_ABI sceKernelAllocateDirectMemory(s64 searchStart, s64 searchEnd, u
     auto* memory = Core::Memory::Instance();
     PAddr phys_addr = memory->Allocate(searchStart, searchEnd, len, alignment, memoryType);
     if (phys_addr == static_cast<PAddr>(-1)) {
+        LOG_ERROR(Kernel_Vmm, "DMEM allocation failed: start={:#x}, end={:#x}, len={:#x}, limit={:#x}",
+                  searchStart, searchEnd, len, memory->GetTotalDirectSize());
+        Gow3::FlushCriticalLog();
         return ORBIS_KERNEL_ERROR_EAGAIN;
     }
 

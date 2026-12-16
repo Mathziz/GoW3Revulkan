@@ -3,6 +3,7 @@
 
 #include <mutex>
 
+#include "main/host.h"
 #include "orbis/common/elf_info.h"
 #include "orbis/logging/log.h"
 #include "orbis/internals/error_codes.h"
@@ -81,6 +82,11 @@ s32 PS4_SYSV_ABI sceSysmoduleLoadModule(OrbisSysModule id) {
     {
         std::scoped_lock lk{g_mutex};
         result = loadModule(id, 0, nullptr, nullptr);
+    }
+
+    // libSceVideodec (sysmodule_table.h), before the caller allocates its queue.
+    if (id == 0x8e) {
+        Gow3::FlushCriticalLog();
     }
 
     if (result == ORBIS_KERNEL_ERROR_ESTART) {

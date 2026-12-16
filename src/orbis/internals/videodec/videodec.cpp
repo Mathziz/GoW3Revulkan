@@ -93,6 +93,7 @@ struct Decoder {
     ~Decoder() {
         Gow3::Log(std::format("TEMP cinematic: {} pictures {}x{}, {} frame threads, {} calls, {:.2f} ms avg, {:.2f} ms max", temp_pictures,
                               temp_width, temp_height, context->thread_count, temp_calls, temp_calls ? temp_ns / 1e6 / temp_calls : 0.0, temp_max_ns / 1e6));
+        Gow3::FlushCriticalLog();
         av_frame_free(&frame), av_packet_free(&packet), avcodec_free_context(&context);
     }
     void TempTime(std::chrono::steady_clock::time_point start) {
@@ -164,6 +165,8 @@ s32 PS4_SYSV_ABI sceVideodecQueryResourceInfo(const ConfigInfo* config, Resource
 
 s32 PS4_SYSV_ABI sceVideodecCreateDecoder(const ConfigInfo*, const ResourceInfo*, Ctrl* ctrl) {
     *ctrl = {sizeof(Ctrl), new Decoder, 1};
+    LOG_INFO(Lib_Videodec, "Decoder created");
+    Gow3::FlushCriticalLog();
     return ORBIS_OK;
 }
 

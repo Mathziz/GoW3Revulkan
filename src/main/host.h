@@ -62,4 +62,6 @@ std::string HostError(std::string_view action);
 // Log for the crash handler: gives up after ~50 ms instead of waiting on a lock the crashed thread may hold itself.
 [[gnu::cold]] void TryLog(std::string_view message);
 [[gnu::cold]] void FlushLog(const std::filesystem::path& path);
+// Cold checkpoints only. Call outside renderer, allocator and log locks.
+[[gnu::cold]] void FlushCriticalLog() noexcept;
 }

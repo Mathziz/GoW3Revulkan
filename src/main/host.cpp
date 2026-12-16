@@ -2,6 +2,7 @@
 #include "main/host.h"
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -15,7 +16,6 @@
 #ifdef _WIN32
 #include <shellapi.h>
 #else
-#include <cerrno>
 #include <fcntl.h>
 #endif
 
@@ -336,8 +336,14 @@ void Append(std::string_view message) {  // under log_mutex
         // Straight to the OS: the line survives a crash of the process.
         debug_line.assign(message).push_back('\n');
 #ifdef _WIN32
-        DWORD written;
-        WriteFile(debug_file, debug_line.data(), DWORD(debug_line.size()), &written, nullptr);
+        // Keep append semantics on the synchronous GENERIC_WRITE handle used by FlushFileBuffers.
+        OVERLAPPED append{};
+        append.Offset = append.OffsetHigh = 0xffffffffu;
+        DWORD written{};
+        if (!WriteFile(debug_file, debug_line.data(), DWORD(debug_line.size()), &written, &append) ||
+            written != debug_line.size()) {
+            OutputDebugStringA("Could not write gow3.log\n");
+        }
 #else
         std::string_view pending(debug_line);
         while (!pending.empty()) {
@@ -369,6 +375,9 @@ void TryLog(std::string_view message) {
 }
 
 void FlushLog(const std::filesystem::path& path) {
+    // The host CRT streams are separate from gow3.log. Flush before taking log_mutex.
+    std::fflush(stdout);
+    std::fflush(stderr);
     std::scoped_lock lock(log_mutex);
     if (debug_file != invalid_file) {
         // Written through already, but only into the OS cache, which a hang of the whole system loses.
@@ -391,12 +400,30 @@ void FlushLog(const std::filesystem::path& path) {
     debug_messages.clear();
     file.close();
 #ifdef _WIN32
-    if (DebugEnabled() && (debug_file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    if (DebugEnabled() && (debug_file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                                     nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)) == INVALID_HANDLE_VALUE)
         throw std::runtime_error(HostError("CreateFileW " + path.string()));
 #else
     if (DebugEnabled() && (debug_file = open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644)) == invalid_file)
         throw std::runtime_error(HostError("Open " + path.string()));
+#endif
+}
+
+void FlushCriticalLog() noexcept {
+#ifdef _WIN32
+    const DWORD saved_error = GetLastError();
+#endif
+    const int saved_errno = errno;
+    try {
+        FlushLog(PortDirectory() / PortDir::Logs / "gow3.log");
+    } catch (...) {
+        // Diagnostics must not throw through the guest ABI or a decoder destructor.
+        std::fputs("Could not flush gow3.log\n", stderr);
+        std::fflush(stderr);
+    }
+    errno = saved_errno;
+#ifdef _WIN32
+    SetLastError(saved_error);
 #endif
 }
 }

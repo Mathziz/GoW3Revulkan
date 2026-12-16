@@ -11,6 +11,7 @@
 #include "orbis/internals/kernel/orbis_error.h"
 #include "orbis/internals/kernel/process.h"
 #include "orbis/core/memory.h"
+#include "main/host.h"
 #include "main/memory_observer.h"
 #include <shared_mutex>
 #ifndef _WIN32
@@ -63,13 +64,7 @@ void MemoryManager::SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1
     if (EmulatorSettings.IsDevKit()) {
         total_size = is_neo ? ORBIS_KERNEL_TOTAL_MEM_DEV_PRO : ORBIS_KERNEL_TOTAL_MEM_DEV;
     }
-    s32 extra_dmem = EmulatorSettings.GetExtraDmemInMBytes();
-    if (extra_dmem != 0) {
-        LOG_WARNING(Kernel_Vmm,
-                    "extraDmemInMbytes is {} MB! Old Direct Size: {:#x} -> New Direct Size: {:#x}",
-                    extra_dmem, total_size, total_size + extra_dmem * 1_MB);
-        total_size += extra_dmem * 1_MB;
-    }
+    const s32 extra_dmem = EmulatorSettings.GetExtraDmemInMBytes();
     s32 extra_fmem = EmulatorSettings.GetExtraFmemInMBytes();
     if (extra_fmem != 0) {
         LOG_WARNING(Kernel_Vmm, "extraFmemInMbytes is {} MB! Old Size: {:#x} -> New Size: {:#x}",
@@ -78,18 +73,16 @@ void MemoryManager::SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1
         total_size += extra_fmem * 1_MB;
         flexible_size += extra_fmem * 1_MB;
     }
-    if (!use_extended_mem1 && is_neo) {
-        total_size -= 256_MB;
-    }
-    if (!use_extended_mem2 && !is_neo) {
-        total_size -= 128_MB;
-    }
+    const u64 reserved = is_neo ? (use_extended_mem1 ? 0 : 256_MB)
+                                : (use_extended_mem2 ? 0 : 128_MB);
 
-    // Update stored totals
+    // flexible_size includes the 64 MiB base. Report both DMEM values net of
+    // the same reservations, and add the arena expansion exactly once.
     total_flexible_size = flexible_size - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE;
     ASSERT_MSG(total_flexible_size >= flexible_usage, "Unable to shrink flexible memory size");
-    u64 old_direct_size = total_direct_size;
-    total_direct_size = total_size - flexible_size;
+    const u64 old_direct_size = total_direct_size; // capacity of the preallocated map
+    const u64 base_direct_size = total_size - reserved - flexible_size;
+    total_direct_size = base_direct_size + extra_dmem * 1_MB;
 
     // Limit direct memory space to match actual limit
     auto last_dmem_area = FindDmemArea(total_direct_size);
@@ -98,8 +91,15 @@ void MemoryManager::SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1
                "Unable to shrink dmem map");
     last_dmem_area->second.size -= (old_direct_size - total_direct_size);
 
+    if (extra_dmem != 0) {
+        LOG_WARNING(Kernel_Vmm,
+                    "extraDmemInMbytes = {} MiB, reserved = {:#x}, flexible incl. base = {:#x}, "
+                    "Old Direct Size: {:#x} -> New Direct Size: {:#x}",
+                    extra_dmem, reserved, flexible_size, base_direct_size, total_direct_size);
+    }
     LOG_INFO(Kernel_Vmm, "Configured memory regions: flexible size = {:#x}, direct size = {:#x}",
              total_flexible_size, total_direct_size);
+    Gow3::FlushCriticalLog();
 }
 
 u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
