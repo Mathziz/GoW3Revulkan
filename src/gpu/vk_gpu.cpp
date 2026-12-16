@@ -679,7 +679,8 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         ri.pDepthAttachment = depth ? &da[0] : nullptr;
         ri.pStencilAttachment = depth && depth->stencil ? &da[1] : nullptr;
         if (prof)
-            prof_pass = ProfBegin(std::format("pass c0 {:x} {}x{} z {:x} s{}", color[0] ? color[0]->base : 0, rw, rh, depth ? depth->base : 0, samples)),
+            prof_pass = ProfBegin(std::format("pass c0 {:x} fmt {} {}x{} z {:x} s{}", color[0] ? color[0]->base : 0,
+                                              color[0] ? u32(ColorFormat(ctx[0x31C])) : 0u, rw, rh, depth ? depth->base : 0, samples)),
             prof_draws = stats.draws;
         if (block_now && !block_now->started) {
             block_now->started = block_now->clean = true, block_now->head.depth = depth;
@@ -1130,7 +1131,18 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         PROF_CH(pipeline) PROF_CH(shaders) PROF_CH(vp) PROF_CH(sc) PROF_CH(raster) PROF_CH(bias) PROF_CH(depth) PROF_CH(stencil) PROF_CH(blend) PROF_CH(eq) PROF_CH(mask)
         PROF_CH(constants) PROF_CH(index)
 #undef PROF_CH
-        prof_draw = ProfBegin(std::format("draw pass {} vs {:x} ps {:x} n {} inst {} s{} ch {}", prof_pass / 2, (u64)(sh[0x48] | (u64)sh[0x49] << 32) << 8, ps_addr,
+        // The PS's OrbShdr hash names it across runs and WAD loads (its address does not); serial recording under prof.
+        u64 ps_hash = 0;
+        if (ps_addr) {
+            auto [it, fresh] = orb_hash_cache.try_emplace(ps_addr, 0);
+            if (fresh) it->second = OrbShaderHash(ps_addr, cpu);
+            ps_hash = it->second;
+        }
+        const std::string blend = color_count && bs.blend[0] ? std::format("{}/{} op {}", u32(bs.eq[0].srcColorBlendFactor), u32(bs.eq[0].dstColorBlendFactor),
+                                                                              u32(bs.eq[0].colorBlendOp))
+                                                             : "off";
+        prof_draw = ProfBegin(std::format("draw pass {} vs {:x} ps {:x} hash {:016x} blend {} n {} inst {} s{} ch {}", prof_pass / 2,
+                                          (u64)(sh[0x48] | (u64)sh[0x49] << 32) << 8, ps_addr, ps_hash, blend,
                                           op == 0x2D ? b[0] : op == 0x27 ? b[3] : b[2], inst, samples, ch.empty() ? "-" : ch));
     }
     issue();
@@ -1584,7 +1596,8 @@ void Renderer::Impl::Retire() {
         std::vector<u64>& ts = prof_ts;
         ts.resize(3 + flight.prof_n);
         vkGetQueryPoolResults(dev, prof_pool, flight.prof_base, (u32)ts.size(), ts.size() * 8, ts.data(), 8, VK_QUERY_RESULT_64_BIT);
-        std::fprintf(stderr, "PROF gpu copy %.3f ms render %.3f ms\n", (ts[1] - ts[0]) * tick_ms, (ts[2] - ts[1]) * tick_ms);
+        std::fprintf(stderr, "PROF gpu copy %.3f ms render %.3f ms frame %llu\n", (ts[1] - ts[0]) * tick_ms, (ts[2] - ts[1]) * tick_ms,
+                     static_cast<unsigned long long>(flight.frame));
         static u32 retired = 0;
         if (++retired % 20 == 0)
             for (u32 i = 0; i < flight.prof_n; i += 2)
