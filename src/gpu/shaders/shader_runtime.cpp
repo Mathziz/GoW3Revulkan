@@ -115,6 +115,20 @@ static u64 ReadOrbFooterHash(u64 addr, u64 code_bytes, const CpuRead& cpu) {
     return hash;
 }
 
+// TEMP: GPU_PROF names pixel programs by their OrbShdr hash; translation keys (the AOT's too) know only the code hash.
+// Each program is logged once per run, with its code hash in both PieceHash forms (the CPU picks one).
+static void LogPixelProgramName(u64 orb_hash, std::span<const u32> code) {
+    static std::mutex lock;
+    static std::unordered_set<u64> seen;
+    {
+        std::scoped_lock hold(lock);
+        if (!seen.insert(orb_hash).second) return;
+    }
+    const u64 aes = ::Gpu::PieceHash::UsesAes() ? ::Gpu::PieceHash::ShaderCode(code.data(), code.size_bytes()) : 0;
+    const u64 xxh3 = ::Gpu::PieceHash::Stable64(code.data(), code.size_bytes());
+    Gow3::Log(std::format("TEMP ps orb {:016x} code aes {:016x} xxh3 {:016x}", orb_hash, aes, xxh3));
+}
+
 u64 Renderer::Impl::OrbShaderHash(u64 prog, const CpuRead& cpu) {
     const u32* h = (const u32*)cpu(prog, 8);
     if (!h || h[0] != 0xBEEB03FF) return 0;
@@ -402,6 +416,7 @@ bool Renderer::Impl::Identify(Gcn::Stage stage, u64 prog, const u32* user, const
         pm.code = Program(prog, cpu);
         pm.hash = ::Gpu::PieceHash::ShaderCode(pm.code.data(), pm.code.size_bytes());
         pm.orb_hash = pm.code.empty() ? 0 : ReadOrbFooterHash(prog, pm.code.size_bytes(), cpu);
+        if (Gow3::DebugEnabled() && stage == Gcn::Stage::Pixel && pm.orb_hash) LogPixelProgramName(pm.orb_hash, pm.code);
         pm.fetch_sgpr = stage == Gcn::Stage::Vertex ? FetchSgpr(pm.code) : -1;
         pm.ver = Version(prog, pm.code.size_bytes());
     }
