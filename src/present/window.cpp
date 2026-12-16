@@ -188,6 +188,11 @@ void OnGamepad(Input::GameControllers& controllers, const SDL_Event& event) {
                 c->Button(Libraries::Pad::OrbisPadButtonDataOffset::TouchPad, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
             return;
         }
+#ifdef _WIN32
+        // ImGui and prompt detection already saw this event. Suppress only the guest duplicate.
+        const auto id = event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? event.gaxis.which : event.gbutton.which;
+        if (controllers[0]->OwnsXInput(id)) return;
+#endif
         OnInput(event);
     }
 }

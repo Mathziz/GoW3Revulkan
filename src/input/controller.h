@@ -91,6 +91,9 @@ public:
     void ConnectController(SDL_Gamepad* pad);
     void DisconnectController();
 
+#ifdef _WIN32
+    bool OwnsXInput(SDL_JoystickID id);
+#endif
     State ReadState();
     int ReadStates(State* states, int states_num);
 
@@ -112,7 +115,24 @@ public:
     SDL_Gamepad* m_sdl_gamepad = nullptr;
 
 private:
+#ifdef _WIN32
+    // m_device_mutex serializes the timer with SDL open/close. Acquire before m_state_mutex.
+    void PollXInput(bool opening);
+    std::mutex m_device_mutex;
+    u32 m_packet{};
+    bool m_foreground{};
+    bool m_allow_background{};
+    int m_slot{-1}, m_candidate{};
+    u64 m_retry_at{};
+    bool m_probe_xinput{};
+    // Routing and published sample are protected by m_state_mutex.
+    SDL_JoystickID m_route_id{};
+    std::optional<State> m_native;
+    u64 m_back_since{};
+    u8 m_back_id{};
+#endif
     // m_state_mutex must be held by the caller.
+    State ReportLocked() const;
     void PushStateLocked(u64 timestamp = 0);
     void UpdateOrientationLocked(u64 timestamp);
 
