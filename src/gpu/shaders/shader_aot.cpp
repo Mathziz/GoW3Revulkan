@@ -48,7 +48,9 @@ struct Kept {
     u64 key, code_start, fetch_start;
     u32 file, paths, code_size, fetch_size;  // file: the parser's files
 };
-constexpr u32 kKeptMagic = 0x43433347, kKeptFormat = 2;  // "G3CC"; kKeptFormat: the layout below and the variant rules
+// "G3CC"; kKeptFormat: the layout below and the variant rules. The kept keys are ProgramKey's: 3, alpha-kill programs keyed
+// apart (an older list would translate them under their old keys).
+constexpr u32 kKeptMagic = 0x43433347, kKeptFormat = 3;
 struct KeptHead { u32 magic, format; u64 stamp; u32 count, reserved; };
 struct KeptFixed { RecipeHead h; u64 key, code_start, fetch_start; u32 file, paths, code_size, fetch_size, fetch_words, reserved; };
 

@@ -66,6 +66,7 @@ struct Segment {
 struct Stats {
     std::uint64_t draws = 0, dispatches = 0, skipped = 0, shaders = 0, shader_fail = 0, targets = 0, textures = 0, uploaded = 0;
     std::uint64_t validation = 0;
+    std::uint64_t alpha_kill[2] = {};  // TEMP (debug runs): alpha-kill draws with the discard off (0) or on (1)
     double record_ms = 0, gpu_ms = 0;  // last Submit: CPU until the queue submit, then the wait for the GPU
     // Debug: last Submit's phases (setup, walk, blocks, tail, xfer submit, fence, readback, submit), the frame before's GPU
     // time (xfer, copy, render, readback copy), MB staged and textures uploaded.

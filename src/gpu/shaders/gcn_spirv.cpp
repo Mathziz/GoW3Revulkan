@@ -32,7 +32,9 @@ struct Gen : Ops {
     std::string error;
     const bool ps = in.stage == Stage::Pixel;
     const u32 res = a.const_dwords;  // the slots' place in the draw table
-    const bool motion_blur = ps && ::Gpu::PieceHash::ShaderCode(in.code.data(), in.code.size_bytes()) == MotionBlurCodeHash();
+    const u64 code_hash = ps ? ::Gpu::PieceHash::ShaderCode(in.code.data(), in.code.size_bytes()) : 0;
+    const bool motion_blur = ps && code_hash == MotionBlurCodeHash();
+    const bool alpha_kill = ps && AlphaKillCodeHash(code_hash);
 
 
     // Registers: variables of main, created on first use.
@@ -504,6 +506,7 @@ struct Gen : Ops {
     Id PositionPtr() { return R(spv::OpAccessChain, Ptr(spv::StorageClassOutput, tV4F), Position(), CI(0)); }
     void RectOut();
     void BlendAlpha();
+    void AlphaKill();
 
     // --- Program structure ---
     std::map<u32, size_t> index;  // pc -> instruction
@@ -1794,6 +1797,16 @@ bool Gen::Block(size_t from, size_t to, bool emit) {
 }
 
 // Alpha MIN/MAX on RGBA8: one ordered update for each covered sample, after the guest pixel shader.
+// The draw's enable word follows the slots (vk_gpu.cpp sets it where the blend, targets and depth/stencil state make the
+// discard lossless). MRT0 is final here, after every export and sample: no derivative of the quad needs this lane anymore.
+void Gen::AlphaKill() {
+    const Id enable = Ne(TableAt(res + u32(a.slots.size()) + u32(motion_blur)), 0);
+    const Id alpha = Extract(tF32, Ld(gOut.at(0), tV4F), 3);
+    const IfCtx c = IfBegin(LAnd(enable, FLt(alpha, CF(kAlphaKillThreshold))));
+    b.Kill();
+    IfEnd(c);
+}
+
 void Gen::BlendAlpha() {
     const u32 samples = in.blend_interlock & 0xff;
     b.Extension("SPV_EXT_fragment_shader_interlock"), b.Extension("SPV_KHR_post_depth_coverage");
@@ -1950,6 +1963,7 @@ bool Gen::Run(std::vector<u32>& words, u64& out_mask) {
         if (!gOut.contains(0)) return error = "interlock shader has no color export", false;
         BlendAlpha();
     }
+    if (alpha_kill && !in.blend_interlock && b.Open() && gOut.contains(0) && in.mrt_class[0] == 0) AlphaKill();
     if (b.Open()) b.Return();
 
     // Module: capabilities and modes of the stage, interpolation qualifiers of the inputs.

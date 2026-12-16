@@ -432,6 +432,7 @@ bool Renderer::Impl::Identify(Gcn::Stage stage, u64 prog, const u32* user, const
         }
     p.spec.clear(), p.desc.clear(), p.fdesc.clear(), p.in = {}, p.rect = rect;
     p.motion_blur = stage == Gcn::Stage::Pixel && pm.hash == Gcn::MotionBlurCodeHash();
+    p.alpha_kill = stage == Gcn::Stage::Pixel && Gcn::AlphaKillCodeHash(pm.hash);
     p.stencil_resolve = stage == Gcn::Stage::Pixel && pm.hash == Gcn::MotionVectorResolveCodeHash();
     p.dof_composite = stage == Gcn::Stage::Pixel && pm.orb_hash == kDofCompositeOrbHash;
     p.linear_copy = stage == Gcn::Stage::Compute && pm.orb_hash == kLinearCopyCsOrbHash;
@@ -524,6 +525,8 @@ void Renderer::Impl::SpecifySlots(Prepared& p) {
 
 u64 ProgramKey(Gcn::Stage stage, u64 code_hash, u64 fetch_hash, u32 rsrc2, bool probe, bool boom) {
     if (stage == Gcn::Stage::Pixel && code_hash == Gcn::MotionBlurCodeHash()) code_hash ^= 0x6d6f74696f6e3031ull;
+    // Alpha-kill programs translate with their end-of-program discard: a key apart from the plain translation.
+    else if (stage == Gcn::Stage::Pixel && Gcn::AlphaKillCodeHash(code_hash)) code_hash ^= 0x616c7068616b696cull;
     const u64 hashes[2]{code_hash, fetch_hash};
     // Probe and exploded-vertex variants apart: each writes its own record, which only its frames push.
     return ::Gpu::PieceHash::ShaderKey(hashes, sizeof(hashes), (u64)stage << 32 | rsrc2 | (u64)probe << 62 | (boom ? (u64)(0x100 | Gcn::BoomClip()) << 40 | (u64)Gcn::BoomParamLimit() << 49 | 1ull << 63 | 1ull << 62 : 0));  // bit 62: the record carries the constant bank (never with a probe)

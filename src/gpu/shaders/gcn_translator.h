@@ -36,6 +36,18 @@ inline std::uint64_t MotionVectorResolveCodeHash() { return Gpu::PieceHash::Uses
 // R_FX depth-fog composite: decodes the scene (WhiteBuffer, sampler FORCE_UNNORMALIZED) and fogs it by depth (normalized
 // sampler), both at its one interpolant.
 inline std::uint64_t FogCompositeCodeHash() { return Gpu::PieceHash::UsesAes() ? 0xad42431c3ee677e5ull : 0xbf5405573f1a0f3dull; }
+// Translucent effect pixel shaders, the heaviest draws of the effects pass under GPU_PROF (explosions, particles). Their
+// fragments whose alpha leaves the blended target unchanged are discarded, when the draw's state makes that lossless (a
+// draw table word). Columns: AES-NI, XXH3 code hashes; rows by OrbShdr hash: ba9e2fbfe36df390, 30e354c9fa8dbe71,
+// c0fc9fb7dde36e11, 6bb8b90042c89056.
+inline bool AlphaKillCodeHash(std::uint64_t code_hash) {
+    static constexpr std::uint64_t kHashes[2][4]{
+        {0xa2c0184fce88326bull, 0x65449116bdd09149ull, 0x1aa9f792f32d6f3full, 0x7ac1acca4d3436d7ull},
+        {0x6d8768ea6fc832aaull, 0x8c8c388e5f0fd7c8ull, 0xf71539b44336e0c4ull, 0x46964e3f44139379ull}};
+    return std::ranges::contains(kHashes[Gpu::PieceHash::UsesAes() ? 0 : 1], code_hash);
+}
+// Fragments of an alpha-kill program with alpha below half an 8-bit step change no UNORM8 channel under SRC_ALPHA blending.
+inline constexpr float kAlphaKillThreshold = 0.5f / 255.f;
 
 // User data register `reg`, then `depth` loads through the 64-bit pointer at the current place plus `offset[i]` bytes.
 struct Path {

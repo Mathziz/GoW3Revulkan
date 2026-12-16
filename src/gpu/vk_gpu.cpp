@@ -762,6 +762,24 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         draw_rts.resize(vs_rts);
         ps = Shader(Gcn::Stage::Pixel, ps_addr, &sh[0x0C], cpu, sh[0x0A], sh[0x0B], unused, rect, ps_table);
     }
+    // An alpha-kill program reads its enable word wherever it may discard (never with the interlock's blend), so the word is
+    // always there. On only where a fragment under half an 8-bit step of alpha changes nothing: one UNORM8 target (an sRGB
+    // one blends linear, where a step near black is wider), color blended SRC_ALPHA over 1 - SRC_ALPHA or ONE, an alpha
+    // channel that keeps its value, and no depth, stencil or depth-clear write, alpha to coverage or occlusion count.
+    if (ps_addr && prep.alpha_kill && !blend_mode) {
+        const u32 cs0 = bc0 & 31, cf0 = bc0 >> 5 & 7, cd0 = bc0 >> 8 & 31;
+        const bool color_blend = BlendFactor(cs0) == VK_BLEND_FACTOR_SRC_ALPHA && BlendOp(cf0) == VK_BLEND_OP_ADD &&
+                                 (BlendFactor(cd0) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || BlendFactor(cd0) == VK_BLEND_FACTOR_ONE);
+        const bool alpha_kept = !(mask0 & VK_COLOR_COMPONENT_A_BIT) ||
+                                (BlendOp(af0) == VK_BLEND_OP_ADD &&
+                                 (BlendFactor(ad0) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || BlendFactor(ad0) == VK_BLEND_FACTOR_ONE));
+        const bool gate = alpha_kill_enabled && mode == 1 && color[0] && ColorFormat(info0) == VK_FORMAT_R8G8B8A8_UNORM &&
+                          std::none_of(color + 1, color + 8, [](const Target* t) { return t != nullptr; }) && (bc0 >> 30 & 1) && color_blend &&
+                          alpha_kept && !z_write && !st_can_write && !db_clear && !(ctx[0x2DC] & 1) && query_next == ~0u && query_on == ~0u &&
+                          !query_open;
+        ps_table.push_back(gate ? 1u : 0u);
+        GOW3_DIAG Count(stats.alpha_kill[gate]);
+    }
     if (blend_mode) {
         ps_table.push_back(blend_element);
         draw_rts.push_back({color[0]->t.img, true});

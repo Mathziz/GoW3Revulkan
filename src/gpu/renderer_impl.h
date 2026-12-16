@@ -130,6 +130,9 @@ struct Renderer::Impl {
     VkPhysicalDevice pd = VK_NULL_HANDLE;
     float anisotropy = 0;
     float motion_blur_rate = 1;
+    // GOW3_ALPHA_KILL=0 turns the alpha-kill programs' discard off draw by draw (their enable word): SPIR-V and keys stay
+    // the same, so the AOT's kept keys hold for either setting.
+    static inline const bool alpha_kill_enabled = [] { const char* e = std::getenv("GOW3_ALPHA_KILL"); return !e || std::strcmp(e, "0"); }();
     bool blend_interlock = false;
     DynamicCaps caps{};
     bool skip_motion_blur = false;
@@ -290,7 +293,7 @@ struct Renderer::Impl {
     std::mutex note_lock, bind_lock, stage_lock;
     // Stats counters: a recording block counts in its thread and adds the counts once at its end (a counter line written
     // by every thread on every draw stalls them all).
-    static inline thread_local u64 counts[9]{};
+    static inline thread_local u64 counts[11]{};  // Stats::draws through Stats::alpha_kill, in field order
     void Count(u64& c, u64 n = 1) {
         if (const size_t k = &c - &stats.draws; in_worker && k < std::size(counts)) counts[k] += n;
         else std::atomic_ref(c).fetch_add(n, std::memory_order_relaxed);
@@ -968,6 +971,7 @@ struct Renderer::Impl {
     struct Prepared {
         Gcn::Input in;
         bool motion_blur = false;
+        bool alpha_kill = false;  // Gcn::AlphaKillCodeHash: its draw table ends with the discard's enable word
         bool stencil_resolve = false;
         bool dof_composite = false;
         bool linear_copy = false;
