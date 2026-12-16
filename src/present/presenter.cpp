@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
+#include <cstdlib>
+#include <string_view>
 #include <mutex>
 #include <span>
 #include <stdexcept>
@@ -47,6 +49,14 @@ std::vector<VkSemaphore> rendered; // per swapchain image: reused only after tha
 VkCommandPool pool;
 std::array<Frame, 2> frames;
 u32 frame_index;
+u32 presentation_slots = 2;  // Only the presenter's command buffers, independent of the renderer and WSI images.
+
+VkPresentModeKHR ChoosePresentMode(VSync sync, std::span<const VkPresentModeKHR> modes) {
+    const auto has = [&](VkPresentModeKHR mode) { return std::ranges::find(modes, mode) != modes.end(); };
+    if (sync == VSync::Off && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    if ((sync == VSync::Off || sync == VSync::Mailbox) && has(VK_PRESENT_MODE_MAILBOX_KHR)) return VK_PRESENT_MODE_MAILBOX_KHR;
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
 std::mutex flip_mutex;
 std::condition_variable_any flip_cv;
 bool flipped;
@@ -496,9 +506,9 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
 #endif
     const u32 slot = frame_index;
     auto& frame = frames[slot];
-    frame_index ^= 1;
+    frame_index = (slot + 1) % presentation_slots;
     const auto t_start = std::chrono::steady_clock::now();  // frame recorder: the fence and acquire waits, then the present
-    vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    Check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX), "Wait for presentation slot");
     if (frame.probed) {
         u64 samples{};
         if (vkGetQueryPoolResults(device, probe_queries, slot, 1, sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && samples)
@@ -531,7 +541,7 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         }
     }
     const auto t_acquired = std::chrono::steady_clock::now();
-    vkResetFences(device, 1, &frame.fence);
+    Check(vkResetFences(device, 1, &frame.fence), "Reset presentation slot");
     vkResetCommandBuffer(frame.cmd, 0);
     const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -933,13 +943,24 @@ void Initialize(SDL_Window* sdl_window, const Config& config) {
     if (formats.empty()) throw std::runtime_error("The window surface has no formats");
     const auto preferred = std::ranges::find_if(formats, [](const auto& f) { return f.format == VK_FORMAT_B8G8R8A8_UNORM; });
     format = preferred != formats.end() ? *preferred : formats[0];
-    const VkPresentModeKHR wanted = config.vsync == VSync::Mailbox ? VK_PRESENT_MODE_MAILBOX_KHR
-                                  : config.vsync == VSync::Off ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    u32 mode_count{};
-    vkGetPhysicalDeviceSurfacePresentModesKHR(vk.physical, vk.surface, &mode_count, nullptr);
-    std::vector<VkPresentModeKHR> modes(mode_count);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(vk.physical, vk.surface, &mode_count, modes.data());
-    if (std::ranges::find(modes, wanted) != modes.end()) present_mode = wanted;
+    std::vector<VkPresentModeKHR> modes;
+    VkResult result{};
+    do {
+        u32 count{};
+        Check(vkGetPhysicalDeviceSurfacePresentModesKHR(vk.physical, vk.surface, &count, nullptr), "Count present modes");
+        if (!count) throw std::runtime_error("The window surface has no present modes");
+        modes.resize(count);
+        result = vkGetPhysicalDeviceSurfacePresentModesKHR(vk.physical, vk.surface, &count, modes.data());
+        Check(result, "List present modes");
+        modes.resize(count);
+    } while (result == VK_INCOMPLETE);
+    present_mode = ChoosePresentMode(config.vsync, modes);
+    const char* slots = std::getenv("GOW3_PRESENT_SLOTS");
+    presentation_slots = slots && std::string_view(slots) == "1" ? 1u : 2u;
+    frame_index = 0;
+    Log(present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "Presentation: Immediate" :
+        present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "Presentation: Mailbox" : "Presentation: FIFO");
+    Log(presentation_slots == 1 ? "Presentation: one command slot" : "Presentation: two command slots");
 #ifdef _WIN32
     // Mailbox presents composed: exclusive full screen with it was refused (-3), which left the screen black.
     const bool full_screen = vk.full_screen_exclusive && config.display_mode != DisplayMode::Windowed;
