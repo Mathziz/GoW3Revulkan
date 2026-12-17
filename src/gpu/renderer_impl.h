@@ -292,6 +292,7 @@ struct Renderer::Impl {
     void QueueError(const char* where, VkResult r);
     void RelieveMemory();  // the GPU has not finished a frame for seconds: what nothing in flight uses goes back to the driver
     std::string BudgetText() const;  // device-local heaps: in use of the budget (VK_EXT_memory_budget)
+    std::string HeldText();          // what this renderer holds by kind, in MB (refused allocations, GPU stall report)
     bool Init(bool validation, std::string& error);  // tools/framecap/offline_device.cpp
     bool Setup(std::string& error);                  // vk_gpu.cpp: everything after the device
 

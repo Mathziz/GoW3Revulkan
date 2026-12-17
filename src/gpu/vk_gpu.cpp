@@ -1552,6 +1552,9 @@ void Renderer::Impl::QueueError(const char* where, VkResult res) {
 }
 
 void Renderer::Impl::RelieveMemory() {
+    // What held the memory while the frame waited, before anything goes back: such a stall may end in a hang of the whole system,
+    // and the once-a-second VRAM line of debug runs may never come after it (end of the Poseidon intro, frame 2575).
+    const std::string held = HeldText();
     u32 freed = 0;
     {
         std::scoped_lock bind(bind_lock);
@@ -1567,7 +1570,9 @@ void Renderer::Impl::RelieveMemory() {
     static bool logged = false;
     if (!logged)
         logged = true, Gow3::Log(std::format("Renderer: the GPU has not finished frame {} after 2 s (video memory {}); {} emptied mirror chunks "
-                                             "and {} empty texture blocks went back to the driver", flight.frame, BudgetText(), freed, blocks ? "the" : "no"));
+                                             "and {} empty texture blocks went back to the driver; before that, {}; upload scratch {} MB for that "
+                                             "frame and {} MB for the next",
+                                             flight.frame, BudgetText(), freed, blocks ? "the" : "no", held, flight.scratch.size >> 20, scratch.size >> 20));
 }
 
 void Renderer::Impl::LogTempProgress(u32 seconds) const {

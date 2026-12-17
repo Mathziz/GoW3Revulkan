@@ -142,20 +142,8 @@ VkDeviceMemory Renderer::Impl::Alloc(VkMemoryRequirements r, VkMemoryPropertyFla
         if (VkDeviceMemory m = try_alloc(i, fb_err)) return m;
     }
     AllocationRefused();
-    u64 img_bytes = 0, img_free_bytes = 0;
-    {
-        std::scoped_lock lock(image_lock);
-        img_bytes = u64(image_blocks.size()) * image_block_size;
-        img_free_bytes = image_free[0] + image_free[1];
-    }
-    const std::string msg = std::format(
-        "vkAllocateMemory {}: {} bytes, type {} of {:x}, want {:x} (held MB: mirror {}, img_blocks {} free {}, ded_img {}, dev_buf {}, host_buf {})",
-        (int)e, r.size, (int)primary, r.memoryTypeBits, (u32)want,
-        mirror_chunks.load(std::memory_order_relaxed) >> 20,
-        img_bytes >> 20, img_free_bytes >> 20,
-        dedicated_images.load(std::memory_order_relaxed) >> 20,
-        device_buffers.load(std::memory_order_relaxed) >> 20,
-        host_buffers.load(std::memory_order_relaxed) >> 20);
+    const std::string msg = std::format("vkAllocateMemory {}: {} bytes, type {} of {:x}, want {:x} ({})", (int)e, r.size, (int)primary,
+                                        r.memoryTypeBits, (u32)want, HeldText());
     Report(msg);
     if (!alloc_failed.exchange(true, std::memory_order_relaxed)) Gow3::Log(msg);
     return VK_NULL_HANDLE;
@@ -1183,6 +1171,18 @@ void Renderer::Impl::TrimFrameBuffers() {
     if ((rb.size > kRbReserve || rb_dev.size > kRbReserve) && rb_quiet >= limit) FreeBuffer(rb), FreeBuffer(rb_dev), rb_quiet = 0;
 }
 std::string Renderer::MemoryBudget() const { return d->BudgetText(); }
+
+std::string Renderer::Impl::HeldText() {
+    u64 img_bytes = 0, img_free_bytes = 0;
+    {
+        std::scoped_lock lock(image_lock);
+        img_bytes = u64(image_blocks.size()) * image_block_size;
+        img_free_bytes = image_free[0] + image_free[1];
+    }
+    return std::format("held MB: mirror {}, img_blocks {} free {}, ded_img {}, dev_buf {}, host_buf {}", mirror_chunks.load(std::memory_order_relaxed) >> 20,
+                       img_bytes >> 20, img_free_bytes >> 20, dedicated_images.load(std::memory_order_relaxed) >> 20,
+                       device_buffers.load(std::memory_order_relaxed) >> 20, host_buffers.load(std::memory_order_relaxed) >> 20);
+}
 
 std::string Renderer::Impl::BudgetText() const {
     const Impl& r = *this;
