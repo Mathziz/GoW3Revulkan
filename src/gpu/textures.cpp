@@ -2822,12 +2822,15 @@ void Renderer::Impl::Upload(VkCommandBuffer c, std::vector<GuestTex*>& list, Buf
             ToGeneral(c, j.g->t.img, VK_IMAGE_ASPECT_COLOR_BIT), j.g->fresh = false;
     list.clear();
     if (jobs.empty()) return;
-    // Under memory pressure the prologue's scratch holds one batch of detiled copies at a time, up to `reserve` (or the largest
-    // copy): a level load queues hundreds of MB of textures at once, and a scratch that size took the VRAM just when the mirror
-    // grows (241 MB of device buffers at the 2faf60d stall). Jobs [batch_end[k - 1], batch_end[k]) share the scratch.
+    // Under memory pressure, and always with compact memory (4 GB of VRAM or less, 8 GB APUs), the prologue's scratch holds one
+    // batch of detiled copies at a time, up to `reserve` (or the largest copy): a level load queues hundreds of MB of textures at
+    // once, and a scratch that size took the VRAM just when the mirror grows (241 MB of device buffers at the 2faf60d stall). A
+    // load's first frame often shows no pressure yet (sampled at frame start): after the Poseidon intro (PSDNINT) its scratch took
+    // device buffers from 128 to 357 MB, heap 0 reached 1690 of 1684 MB and the GTX 750 Ti never started the frame (the whole
+    // system hung). Jobs [batch_end[k - 1], batch_end[k]) share the scratch.
     static thread_local std::vector<size_t> batch_end;
     batch_end.clear();
-    if (buf && need > reserve && Pressed()) {
+    if (buf && need > reserve && (compact_memory || Pressed())) {
         need = 0;
         for (size_t k = 0, at = 0; k < jobs.size(); ++k) {
             if (jobs[k].scratch == ~0ull) continue;
