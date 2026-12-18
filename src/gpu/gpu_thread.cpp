@@ -402,25 +402,11 @@ void LogTempStats() {
                         s.image_mb[0], s.image_made_mb[0] - made[0], s.image_freed_mb[0] - freed[0], s.image_mb[1], s.image_made_mb[1] - made[1],
                         s.image_freed_mb[1] - freed[1], r->MemoryBudget()));
         for (int k = 0; k < 2; ++k) made[k] = s.image_made_mb[k], freed[k] = s.image_freed_mb[k];
-        // Alpha-kill draws this second: gate=1 discard on, gate=0 kept off by the draw's state or GOW3_ALPHA_KILL=0, then
-        // the gate=0 ones by the first condition they failed (Gpu::AlphaKillOff).
-        static std::uint64_t alpha_kill_seen[2], alpha_kill_off_seen[Gpu::kAlphaKillOffReasons];
-        if (s.alpha_kill[0] != alpha_kill_seen[0] || s.alpha_kill[1] != alpha_kill_seen[1]) {
-            std::string off;
-            for (std::size_t k = 0; k < Gpu::kAlphaKillOffReasons; ++k)
-                if (const std::uint64_t n = s.alpha_kill_off[k] - alpha_kill_off_seen[k])
-                    off += std::format("{}{} {}", off.empty() ? " (" : ", ", Gpu::kAlphaKillOffNames[k], n);
-            Log(std::format("TEMP alpha-kill draws: gate=1 {} gate=0 {}{}", s.alpha_kill[1] - alpha_kill_seen[1], s.alpha_kill[0] - alpha_kill_seen[0],
-                            off.empty() ? "" : off + ")"));
-        }
+        // Alpha-kill draws this second: gate=1 discard on, gate=0 kept off by the draw's state or GOW3_ALPHA_KILL=0.
+        static std::uint64_t alpha_kill_seen[2];
+        if (s.alpha_kill[0] != alpha_kill_seen[0] || s.alpha_kill[1] != alpha_kill_seen[1])
+            Log(std::format("TEMP alpha-kill draws: gate=1 {} gate=0 {}", s.alpha_kill[1] - alpha_kill_seen[1], s.alpha_kill[0] - alpha_kill_seen[0]));
         for (int k = 0; k < 2; ++k) alpha_kill_seen[k] = s.alpha_kill[k];
-        std::copy(std::begin(s.alpha_kill_off), std::end(s.alpha_kill_off), alpha_kill_off_seen);
-        // Reduced Effects this second: the heavy effect program's draws cut, and the quads they left out.
-        static std::uint64_t reduced_effect_seen[2];
-        if (s.reduced_effect_cuts[0] != reduced_effect_seen[0])
-            Log(std::format("TEMP reduced effects: draws {} quads cut {}", s.reduced_effect_cuts[0] - reduced_effect_seen[0],
-                            s.reduced_effect_cuts[1] - reduced_effect_seen[1]));
-        std::copy(std::begin(s.reduced_effect_cuts), std::end(s.reduced_effect_cuts), reduced_effect_seen);
     }
     std::fill(std::begin(temp_render_ms), std::end(temp_render_ms), 0.0);
     temp_t = {}, temp_waits = {};
