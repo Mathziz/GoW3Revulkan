@@ -48,10 +48,15 @@ inline bool AlphaKillCodeHash(std::uint64_t code_hash) {
 }
 // Fragments of an alpha-kill program with alpha below half an 8-bit step change no UNORM8 channel under SRC_ALPHA blending.
 inline constexpr float kAlphaKillThreshold = 0.5f / 255.f;
-// The effect program Reduced Effects thins (OrbShdr ba9e2fbfe36df390: soft smoke sprites over the scene's linear depth, the
-// translucent pass's costliest), by its AES-NI and XXH3 code hashes. Runtime only: its SPIR-V and keys stay the same.
+// The effect programs Reduced Effects thins, the translucent pass's costliest under GPU_PROF: OrbShdr ba9e2fbfe36df390
+// (soft smoke sprites over the scene's linear depth) and 30e354c9fa8dbe71 (alpha-blended sprites, the costliest once
+// the first is thinned). AES-NI and XXH3 code hashes laid out as in AlphaKillCodeHash. Runtime only: their SPIR-V and
+// keys stay the same.
 inline bool HeavyEffectCodeHash(std::uint64_t code_hash) {
-    return code_hash == (Gpu::PieceHash::UsesAes() ? 0xa2c0184fce88326bull : 0x6d8768ea6fc832aaull);
+    static constexpr std::uint64_t kHashes[2][2]{
+        {0xa2c0184fce88326bull, 0x65449116bdd09149ull},
+        {0x6d8768ea6fc832aaull, 0x8c8c388e5f0fd7c8ull}};
+    return std::ranges::contains(kHashes[Gpu::PieceHash::UsesAes() ? 0 : 1], code_hash);
 }
 
 // User data register `reg`, then `depth` loads through the 64-bit pointer at the current place plus `offset[i]` bytes.

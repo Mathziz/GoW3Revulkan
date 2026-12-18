@@ -140,7 +140,7 @@ struct Renderer::Impl {
     DynamicCaps caps{};
     bool skip_motion_blur = false;
     bool skip_dof_spartan = false;
-    // Reduced Effects (Extras::Toggle::ReducedEffects): the heavy effect program's sprites, each a quad of two triangles in a
+    // Reduced Effects (Extras::Toggle::ReducedEffects): the heavy effect programs' sprites, each a quad of two triangles in a
     // list, are drawn only up to the first 1 / kReducedEffectDivisor of them.
     bool reduced_effects = false;
     static constexpr u32 kQuadIndices = 6, kReducedEffectDivisor = 2;
