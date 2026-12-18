@@ -567,6 +567,7 @@ void Renderer::Impl::AotBuild() {
     bool pl_check_clean = false;
     if (caps.path != ShaderPath::Objects) {
         Aot::SetPhase(Aot::Phase::Pipelines);
+        Say("TEMP AOT heap before pipeline check: %s\n", BudgetText().c_str());
         const auto pl_start = std::chrono::steady_clock::now();
         struct PlJob {
             GraphicsPipelineKey gkey;
@@ -886,6 +887,8 @@ void Renderer::Impl::AotBuild() {
                 pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
                 compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
+        Say("TEMP AOT heap after pipeline check (%zu libraries, %zu modules alive): %s\n", temp.prerast.size() + temp.frag.size() + temp.foi.size(),
+            temp.mods.size(), BudgetText().c_str());
         pl_check_clean = pl_compiled == 0 && pl_skipped == 0 && pl_failed == 0 && cs_compiled == 0 && cs_failed == 0;
         t_cleanup = Clock::now();
         // Both parallel() groups have joined. Only private check libraries and modules
