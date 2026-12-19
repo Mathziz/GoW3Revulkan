@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string_view>
+#include <tuple>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -524,32 +525,33 @@ void Renderer::Impl::AotBuild() {
         const auto pl_start = std::chrono::steady_clock::now();
         struct PlJob {
             GraphicsPipelineKey gkey;
-            bool is_wad = false;
+            u32 rank = 0;                      // 0: the recipes' and embedded pipelines; 1 + group: a WAD's, in the lazy budget's order
+            u64 vs_content = 0, ps_content = 0;  // what the slices are sorted by
         };
         std::vector<PlJob> pl_jobs;
         std::unordered_set<u64> pl_seen;
         // 1: queued; 0: new, its programs not in the cache yet; -1: queued or counted before.
-        auto push_pl = [&](u64 vs_key, u64 ps_key, u64 gs_mask, const FixedPipelineState& raw_state, bool is_wad) -> int {
+        auto push_pl = [&](u64 vs_key, u64 ps_key, u64 gs_mask, const FixedPipelineState& raw_state, u32 rank) -> int {
             const bool has_ps = (raw_state.flags & FixedPipelineState::kHasPs) != 0;
             GraphicsPipelineKey gk{vs_key, has_ps ? ps_key : 0ull, (raw_state.flags & FixedPipelineState::kHasGs) ? gs_mask : 0ull, raw_state};
             gk.state.Canonicalize(caps);
             if (!pl_seen.insert(gk.Hash()).second) return -1;
             if (!vs_key || (vs_key != kClearRectVsKey && !cache.Contains(vs_key)) || (has_ps && (!ps_key || !cache.Contains(ps_key)))) return 0;
-            pl_jobs.push_back({gk, is_wad});
+            pl_jobs.push_back({gk, rank});
             return 1;
         };
-        for (const GraphicsPipelineKey& r : Recipes::Instance().Pipelines(no_srnf, blend_interlock)) push_pl(r.vs_key, r.ps_key, r.gs_mask, r.state, false);
+        for (const GraphicsPipelineKey& r : Recipes::Instance().Pipelines(no_srnf, blend_interlock)) push_pl(r.vs_key, r.ps_key, r.gs_mask, r.state, 0);
         // The derived pipelines as this launch builds them: one gated on a PS program waits until the recipes meet its code; the
         // scene's sample count is this launch's.
         size_t gated = 0;
-        const auto push_derived = [&](const ContractedPipeline& cp, bool is_wad) {
+        const auto push_derived = [&](const ContractedPipeline& cp, u32 rank) {
             if (cp.gate && !met_ps.contains(cp.gate)) return ++gated, -1;
             FixedPipelineState st = cp.state;
             if (!st.samples) st.samples = u8(1u << Aot::sample_log2);
-            return push_pl(cp.vs_key, cp.ps_key, cp.gs_mask, st, is_wad);
+            return push_pl(cp.vs_key, cp.ps_key, cp.gs_mask, st, rank);
         };
         for (const ContractedPipeline& cp : kept_pipelines)
-            if (cp.file == ~0u) push_derived(cp, false);
+            if (cp.file == ~0u) push_derived(cp, 0);
         // Lazy AOT compiles a quarter of the WAD pipelines the gates let through (with their programs built or not yet) per
         // launch, the likeliest first: the VS variant and the PS program the recipes met, then a met VS with another PS, then
         // the rest; parse order within each.
@@ -560,12 +562,12 @@ void Renderer::Impl::AotBuild() {
         size_t by_group[3]{};
         for (int g = 0; g < 3; ++g)
             for (const ContractedPipeline& cp : kept_pipelines)
-                if (cp.file != ~0u && group(cp) == g) by_group[g] += push_derived(cp, true) >= 0;
+                if (cp.file != ~0u && group(cp) == g) by_group[g] += push_derived(cp, 1 + u32(g)) >= 0;
         const size_t wad_pl_total = by_group[0] + by_group[1] + by_group[2];
         const size_t wad_pl_budget = Aot::lazy ? (wad_pl_total + 3) / 4 : SIZE_MAX;
         Say("AOT: pipelines: %zu WAD derived (%zu of programs the recipes met, %zu of a met VS, %zu other), %zu wait for their PS in "
             "the recipes; %zu queued now (programs built)%s\n", wad_pl_total, by_group[0], by_group[1], by_group[2], gated,
-            size_t(std::ranges::count(pl_jobs, true, &PlJob::is_wad)), Aot::lazy ? ", lazy: up to 25% of the WAD derived compiled" : "");
+            size_t(std::ranges::count_if(pl_jobs, [](const PlJob& j) { return j.rank != 0; })), Aot::lazy ? ", lazy: up to 25% of the WAD derived compiled" : "");
 
         {
             std::unordered_set<u64> cs_seen;
@@ -584,6 +586,13 @@ void Renderer::Impl::AotBuild() {
         }
         Say("AOT: pipelines: %zu graphics and %zu compute in the manifest; %zu graphics and %zu compute to check\n", pl_known, cs_known,
             pl_jobs.size(), compute_keys.size());
+        // Within a rank, by programs: a slice's jobs share their VS libraries and modules (a PS met in several slices is made
+        // again from the pipeline cache, a load).
+        for (PlJob& j : pl_jobs) {
+            j.vs_content = j.gkey.vs_key == kClearRectVsKey ? kClearRectVsKey : cache.ContentOf(j.gkey.vs_key);
+            j.ps_content = j.gkey.ps_key ? cache.ContentOf(j.gkey.ps_key) : 0;
+        }
+        std::ranges::stable_sort(pl_jobs, {}, [](const PlJob& j) { return std::tuple(j.rank, j.vs_content, j.ps_content); });
         for (size_t i = 0; i < compute_keys.size() + pl_jobs.size(); ++i) cache.PipelineQueued();
         // The check creates libraries and pipelines in the driver even when all are cached: a crash there trips the breaker too.
         if (!compute_keys.empty() || !pl_jobs.empty()) Gow3::BeginAotBuild();
@@ -741,8 +750,7 @@ void Renderer::Impl::AotBuild() {
             return it->second;
         };
 
-        parallel(pl_jobs.size(), [&](size_t i) {
-            const PlJob& job = pl_jobs[i];
+        const auto check = [&](const PlJob& job) {
             const GraphicsPipelineKey& gk = job.gkey;
             u64 vs_content = 0, ps_content = 0;
             const VkShaderModule vs_mod = resolve_mod(gk.vs_key, vs_content);
@@ -786,7 +794,7 @@ void Renderer::Impl::AotBuild() {
                     cache.PipelineCompleted();
                     return;
                 }
-                if (job.is_wad && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
+                if (job.rank && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
                     ++pl_skipped;
                     cache.PipelineCompleted();
                     return;
@@ -812,7 +820,7 @@ void Renderer::Impl::AotBuild() {
                 cache.PipelineCompleted();
                 return;
             }
-            if (job.is_wad && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
+            if (job.rank && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
                 ++pl_skipped;
                 cache.PipelineCompleted();
                 return;
@@ -826,7 +834,37 @@ void Renderer::Impl::AotBuild() {
                 ++pl_failed;
             }
             cache.PipelineCompleted();
-        });
+        };
+        // In slices, each slice's VS/PS libraries and modules destroyed before the next one makes its own: NVIDIA 582.78 keeps
+        // the code heap its libraries grew (+127 MB with 15.9k alive at once, none of it back once destroyed) but reuses it. A
+        // slice holds at most two libraries per job (~8 KB each): ~16 MB at the peak instead of the whole check's, for a few
+        // PS libraries made again. The VS-sorted slices keep that to the PS shared across VS groups. The last slice and the
+        // output libraries (a few hundred, shared by all) go with the cleanup below.
+        constexpr size_t kCheckBatch = 1024;
+        size_t peak_libraries = 0;
+        double release_ms = 0;  // TEMP: what the slices' destruction adds to the check
+        std::vector<VkPipeline> dead_libraries;
+        std::vector<VkShaderModule> dead_modules;
+        for (size_t first = 0; first < pl_jobs.size(); first += kCheckBatch) {
+            const size_t count = std::min(kCheckBatch, pl_jobs.size() - first);
+            parallel(count, [&](size_t i) { check(pl_jobs[first + i]); });
+            peak_libraries = std::max(peak_libraries, temp.prerast.size() + temp.frag.size() + temp.foi.size());
+            if (first + count == pl_jobs.size()) break;
+            const auto release_start = Clock::now();
+            dead_libraries.clear(), dead_modules.clear();
+            for (const auto& [k, p] : temp.prerast) dead_libraries.push_back(p);
+            for (const auto& [k, p] : temp.frag) dead_libraries.push_back(p);
+            for (const auto& [k, m] : temp.mods) dead_modules.push_back(m);
+            temp.prerast.clear(), temp.frag.clear(), temp.mods.clear();
+            // vkDestroy* synchronizes per object only: the threads share the slice.
+            parallel(dead_libraries.size() + dead_modules.size(), [&](size_t i) {
+                if (i < dead_libraries.size()) vkDestroyPipeline(dev, dead_libraries[i], nullptr);
+                else vkDestroyShaderModule(dev, dead_modules[i - dead_libraries.size()], nullptr);
+            });
+            release_ms += ms(release_start, Clock::now());
+        }
+        Say("TEMP AOT check slices: %zu of up to %zu jobs, peak %zu libraries alive, release %.0f ms\n", (pl_jobs.size() + kCheckBatch - 1) / kCheckBatch,
+            kCheckBatch, peak_libraries, release_ms);
 
         Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s)\n",
             pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
