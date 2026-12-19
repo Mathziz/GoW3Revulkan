@@ -692,6 +692,7 @@ void Renderer::Impl::AotBuild() {
                         ++cs_failed;
                     }
                 }
+                if (pl) ManifestAdd(manifest_cs, ShaderCache::ContentHash(hit->spirv, hit->out_mask));
             } else {
                 ++cs_failed;
             }
@@ -836,6 +837,7 @@ void Renderer::Impl::AotBuild() {
                 if (const CompiledPipeline hit = LinkGplPair(libs, foi_sq, true, true); hit.main) {
                     vkDestroyPipeline(dev, hit.main, nullptr);
                     if (hit.square) vkDestroyPipeline(dev, hit.square, nullptr);
+                    ManifestAdd(manifest_gfx, gk.Hash());
                     ++pl_cached;
                     cache.PipelineCompleted();
                     return;
@@ -848,6 +850,7 @@ void Renderer::Impl::AotBuild() {
                 if (const CompiledPipeline built = LinkGplPair(libs, foi_sq, true, false); built.main) {
                     vkDestroyPipeline(dev, built.main, nullptr);
                     if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
+                    ManifestAdd(manifest_gfx, gk.Hash());
                     ++pl_compiled;
                 } else {
                     ++pl_failed;
@@ -860,6 +863,7 @@ void Renderer::Impl::AotBuild() {
             if (const CompiledPipeline hit = CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, true); hit.main) {
                 vkDestroyPipeline(dev, hit.main, nullptr);
                 if (hit.square) vkDestroyPipeline(dev, hit.square, nullptr);
+                ManifestAdd(manifest_gfx, gk.Hash());
                 ++pl_cached;
                 cache.PipelineCompleted();
                 return;
@@ -872,6 +876,7 @@ void Renderer::Impl::AotBuild() {
             if (const CompiledPipeline built = CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, false); built.main) {
                 vkDestroyPipeline(dev, built.main, nullptr);
                 if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
+                ManifestAdd(manifest_gfx, gk.Hash());
                 ++pl_compiled;
             } else {
                 ++pl_failed;

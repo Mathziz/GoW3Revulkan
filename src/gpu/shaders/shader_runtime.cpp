@@ -2,9 +2,11 @@
 // Shader runtime: identifies a draw's programs, builds the translation key and gets the shader object, translating on a miss.
 #include "gpu/shaders/shader_runtime.h"
 #include <bit>
+#include <cstddef>
 #include <zstd.h>
 #include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_jit.h"
+#include "gpu/shaders/shader_parser.h"
 #include "gpu/shaders/shader_recipes.h"
 #include "gpu/textures.h"
 #include "gpu/renderer_impl.h"
@@ -627,26 +629,150 @@ bool Renderer::Impl::ValidateNativePipelineCacheData(std::span<const u8> data) c
     return h.vendor_id == props.vendorID && h.device_id == props.deviceID && std::memcmp(h.uuid, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
 }
 
-void Renderer::Impl::CreatePipelineCache(std::span<const u8> initial_data) {
+bool Renderer::Impl::CreatePipelineCache(std::span<const u8> initial_data) {
     if (pipeline_cache) vkDestroyPipelineCache(dev, pipeline_cache, nullptr), pipeline_cache = VK_NULL_HANDLE;
     const bool valid = !initial_data.empty() && ValidateNativePipelineCacheData(initial_data);
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, valid ? initial_data.size() : 0,
                                  valid ? initial_data.data() : nullptr};
     VkResult e = vkCreatePipelineCache(dev, &ci, nullptr, &pipeline_cache);
+    const bool taken = valid && e == VK_SUCCESS;
     if (e != VK_SUCCESS && valid) {
         ci.initialDataSize = 0, ci.pInitialData = nullptr;
         e = vkCreatePipelineCache(dev, &ci, nullptr, &pipeline_cache);
     }
     if (e != VK_SUCCESS) Report(std::format("vkCreatePipelineCache {}", (int)e)), pipeline_cache = VK_NULL_HANDLE;
+    return taken;
 }
 
+namespace {
 constexpr u64 kPipelineCacheMax = 1024ull << 20;  // the largest cache a load takes (a corrupt header's size is not allocated)
+
+// pipelines-<aes|xxh>.g3p: the driver's VkPipelineCache data as it gave it (mapped and handed back without a copy or an
+// unpack: zstd saved 7% for ~270 ms a launch) and the manifest of the pipelines it creates without compiling.
+// [head][u64 gfx[gfx_manifest_count]][u64 cs[cs_manifest_count]][zeros up to blob_offset][blob]
+constexpr u32 kPipelineFileMagic = 0x46503347, kPipelineFileFormat = 1;  // "G3PF"
+constexpr u32 kPipelineBlobRaw = 1u << 0;  // flags: the blob is the driver's data as is
+constexpr u64 kPipelineBlobAlign = 4096;   // the blob starts on a page of the mapping
+// Bump when a manifest key comes to mean another create info: the pipeline layout or its push constants, the create flags of
+// CreateGpl*/CreateMonolithicPipeline, the clear-rect VS or RectGs.
+constexpr u64 kPipelineManifestVersion = 1;
+constexpr size_t kManifestRoom = 1024;  // the session's new keys, reserved at the load
+struct alignas(8) PipelineFileHead {
+    u32 magic, format;
+    u32 vendor_id, device_id;
+    u32 driver_version, path;     // path: ShaderPath
+    u8 cache_uuid[VK_UUID_SIZE];  // VkPhysicalDeviceProperties::pipelineCacheUUID
+    u64 build_stamp;              // what else makes a manifest key the same pipeline (PipelineHeadOf)
+    u32 gfx_manifest_count, cs_manifest_count;
+    u32 flags, reserved;
+    u64 blob_offset;              // a multiple of kPipelineBlobAlign
+    u64 blob_size;
+    u64 blob_hash;                // Stable64 of the blob
+    u64 manifest_hash;            // Stable64 of both manifests as stored, each sorted
+};
+static_assert(sizeof(PipelineFileHead) == 96 && alignof(PipelineFileHead) == 8);
+static_assert(offsetof(PipelineFileHead, build_stamp) == 40 && offsetof(PipelineFileHead, blob_offset) == 64);
+
+// The head this GPU, driver and build write. The stamp holds what Canonicalize and CreateGpl* read besides the key; the sample
+// class and no_srnf are in the keys already, and Reduced Effects only cuts indices at the draw.
+PipelineFileHead PipelineHeadOf(VkPhysicalDevice pd, const DynamicCaps& caps, bool blend_interlock) {
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(pd, &props);
+    PipelineFileHead h{};
+    h.magic = kPipelineFileMagic, h.format = kPipelineFileFormat, h.flags = kPipelineBlobRaw;
+    h.vendor_id = props.vendorID, h.device_id = props.deviceID, h.driver_version = props.driverVersion, h.path = u32(caps.path);
+    std::memcpy(h.cache_uuid, props.pipelineCacheUUID, VK_UUID_SIZE);
+    const u64 capbits = u64(caps.depth_clip_negative_one_to_one) | u64(caps.depth_clamp_enable) << 1 | u64(caps.rasterization_samples) << 2 |
+                        u64(caps.alpha_to_coverage_enable) << 3 | u64(caps.color_blend_enable) << 4 | u64(caps.color_blend_equation) << 5 |
+                        u64(caps.color_write_mask) << 6 | u64(caps.unrestricted_topology) << 7;
+    const u64 parts[]{kAotCacheVersion, kPipelineManifestVersion, u64(caps.path), u64(blend_interlock), capbits};
+    h.build_stamp = PieceHash::Stable64(parts, sizeof(parts));
+    return h;
+}
+
+std::filesystem::path PipelineFilePath(const ShaderCache& sc) { return sc.Directory() / (PieceHash::UsesAes() ? "pipelines-aes.g3p" : "pipelines-xxh.g3p"); }
+// The pair the .g3p replaces: read once to migrate, removed by the first .g3p written.
+std::filesystem::path LegacyPipelineCachePath(const ShaderCache& sc) {
+    return sc.Directory() / (PieceHash::UsesAes() ? "pipeline-cache-hash2-aes.bin" : "pipeline-cache-hash2-xxh.bin");
+}
+std::filesystem::path LegacyPipelineCheckPath(const ShaderCache& sc) {
+    return sc.Directory() / (PieceHash::UsesAes() ? "pipeline-validated-hash2-aes.bin" : "pipeline-validated-hash2-xxh.bin");
+}
+} // namespace
+
+void Renderer::Impl::ManifestAdd(std::unordered_set<u64>& set, u64 key) {
+    if (!key) return;
+    std::scoped_lock l(manifest_lock);
+    if (set.insert(key).second) pipeline_cache_dirty.fetch_add(1, std::memory_order_relaxed);  // the next save writes it
+}
 
 void Renderer::Impl::LoadPipelineCache() {
     if (caps.path == ShaderPath::Objects) return;
-    ShaderCache& sc = ShaderCache::Instance();
-    if (!sc.Enabled()) return CreatePipelineCache({});
-    const auto path = sc.Directory() / (PieceHash::UsesAes() ? "pipeline-cache-hash2-aes.bin" : "pipeline-cache-hash2-xxh.bin");
+    const ShaderCache& sc = ShaderCache::Instance();
+    if (sc.Enabled() && (LoadPipelineFile(PipelineFilePath(sc)) || LoadLegacyPipelineCache(LegacyPipelineCachePath(sc)))) return;
+    CreatePipelineCache({});
+}
+
+// Checked in this order: the file's shape; this GPU, driver and shader path (else the blob and the manifest go); the blob's hash
+// and the driver's own header (else both go); the build stamp, the manifest's hash and its order (else only the manifest goes:
+// the blob is the driver's to judge, and the next check finds again what it holds).
+bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
+    using Clock = std::chrono::steady_clock;  // TEMP: the load's split (map, hash, driver)
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const Clock::time_point t_open = Clock::now();
+    const std::string name = path.filename().string();
+    const PipelineFileHead now = PipelineHeadOf(pd, caps, blend_interlock);
+    PipelineFileHead head{};
+    std::vector<u64> keys;
+    Clock::time_point t_map, t_hash, t_create;
+    {
+        // Mapped only here: the driver does not read pInitialData after vkCreatePipelineCache returns, and on Windows a save's
+        // ReplaceFile fails while a view of the file is open.
+        Parser::Mapping file;
+        if (!file.Open(path, true) || file.size < sizeof(head)) return false;
+        std::memcpy(&head, file.data, sizeof(head));
+        const u64 size = file.size;
+        const u64 manifest_end = sizeof(head) + (u64(head.gfx_manifest_count) + head.cs_manifest_count) * sizeof(u64);  // < 2^37
+        if (head.magic != kPipelineFileMagic || head.format != kPipelineFileFormat || head.flags != kPipelineBlobRaw || head.reserved ||
+            head.blob_offset % kPipelineBlobAlign || head.blob_offset < manifest_end || head.blob_offset > size ||
+            head.blob_size != size - head.blob_offset || head.blob_size == 0 || head.blob_size > kPipelineCacheMax)
+            return Gow3::Log(std::format("Pipeline cache: {} is malformed, not loaded", name)), false;
+        if (head.vendor_id != now.vendor_id || head.device_id != now.device_id || head.driver_version != now.driver_version ||
+            head.path != now.path || std::memcmp(head.cache_uuid, now.cache_uuid, VK_UUID_SIZE) != 0)
+            return Gow3::Log(std::format("Pipeline cache: {} was made for another GPU, driver or shader path, not loaded", name)), false;
+        const std::span<const u8> blob(file.data + head.blob_offset, size_t(head.blob_size));
+        Aot::cache_bytes_done.store(0, std::memory_order_relaxed);
+        Aot::cache_bytes_total.store(head.blob_size, std::memory_order_relaxed);
+        t_map = Clock::now();
+        if (PieceHash::Stable64(blob.data(), blob.size()) != head.blob_hash || !ValidateNativePipelineCacheData(blob))
+            return Gow3::Log(std::format("Pipeline cache: {} is damaged, not loaded", name)), false;
+        Aot::cache_bytes_done.store(head.blob_size, std::memory_order_relaxed);
+        t_hash = Clock::now();
+        if (!CreatePipelineCache(blob)) return Gow3::Log(std::format("Pipeline cache: the driver refused {}", name)), false;
+        t_create = Clock::now();
+        keys.resize(size_t(manifest_end - sizeof(head)) / sizeof(u64));
+        if (!keys.empty()) std::memcpy(keys.data(), file.data + sizeof(head), keys.size() * sizeof(u64));
+    }
+    const std::span<const u64> gfx = std::span<const u64>(keys).first(head.gfx_manifest_count), cs = std::span<const u64>(keys).subspan(head.gfx_manifest_count);
+    const auto ascending = [](std::span<const u64> s) { return std::ranges::adjacent_find(s, std::ranges::greater_equal{}) == s.end(); };
+    const bool manifest_ok = head.build_stamp == now.build_stamp && PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64)) == head.manifest_hash &&
+                             ascending(gfx) && ascending(cs);
+    {
+        std::scoped_lock l(manifest_lock);
+        manifest_gfx.clear(), manifest_cs.clear();
+        manifest_gfx.reserve((manifest_ok ? gfx.size() : 0) + kManifestRoom), manifest_cs.reserve((manifest_ok ? cs.size() : 0) + kManifestRoom);
+        if (manifest_ok) manifest_gfx.insert(gfx.begin(), gfx.end()), manifest_cs.insert(cs.begin(), cs.end());
+    }
+    pipeline_cache_bytes = size_t(head.blob_size);
+    pipeline_cache_hash = head.blob_hash;
+    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {}", head.blob_size / 1048576.0, name,
+                          manifest_ok ? std::format("of {} graphics and {} compute pipelines", gfx.size(), cs.size()) : std::string("stale, checked again")));
+    Gow3::Log(std::format("TEMP pipeline cache load ms: map {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_map), ms(t_map, t_hash), ms(t_hash, t_create)));
+    return true;
+}
+
+// The "G3PC" file of the builds before the .g3p: zstd over the driver's data, no manifest (the first check fills it).
+bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) {
     struct Header {
         u32 magic, format;
         u64 binary_seed, raw_size, packed_size, raw_hash;
@@ -657,20 +783,19 @@ void Renderer::Impl::LoadPipelineCache() {
     const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     const Clock::time_point t_open = Clock::now();
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return CreatePipelineCache({});
+    if (!in) return false;
     const auto total = in.tellg();
-    if (total < std::streamoff(sizeof(Header))) return CreatePipelineCache({});
+    if (total < std::streamoff(sizeof(Header))) return false;
     in.seekg(0);
     Header hdr{};
-    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return CreatePipelineCache({});
+    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return false;
     if (hdr.magic != kMagic || hdr.format != kFormat || hdr.binary_seed != binary_seed || hdr.raw_size == 0 ||
         hdr.raw_size > kPipelineCacheMax || hdr.packed_size == 0 || u64(total) != sizeof(Header) + hdr.packed_size)
-        return CreatePipelineCache({});
-    // Read and unpacked a piece at a time: the startup screen follows the read, and the packed file is never held whole. The
-    // unpacked bytes are the same whole buffer as before, so their hash (the header's, and the AOT check's stamp) is too.
+        return false;
+    // Read and unpacked a piece at a time: the startup screen follows the read, and the packed file is never held whole.
     constexpr size_t kPiece = 1u << 20;
     const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
-    if (!dctx) return CreatePipelineCache({});
+    if (!dctx) return false;
     std::vector<u8> piece(kPiece), raw(size_t(hdr.raw_size));
     ZSTD_outBuffer out{raw.data(), raw.size(), 0};
     Aot::cache_bytes_done.store(0, std::memory_order_relaxed);
@@ -678,7 +803,7 @@ void Renderer::Impl::LoadPipelineCache() {
     size_t frame_left = 1;  // ZSTD_decompressStream's 0: the frame is whole
     for (u64 left = hdr.packed_size; left;) {
         const size_t n = size_t(std::min<u64>(left, kPiece));
-        if (!in.read(reinterpret_cast<char*>(piece.data()), std::streamsize(n))) return CreatePipelineCache({});
+        if (!in.read(reinterpret_cast<char*>(piece.data()), std::streamsize(n))) return false;
         left -= n;
         ZSTD_inBuffer input{piece.data(), n, 0};
         while (input.pos < input.size) {
@@ -686,32 +811,45 @@ void Renderer::Impl::LoadPipelineCache() {
             frame_left = ZSTD_decompressStream(dctx.get(), &out, &input);
             // An error, data past the frame's end, or no progress (more unpacked bytes than the header says).
             if (ZSTD_isError(frame_left) || (frame_left == 0 && input.pos < input.size) || (input.pos == in_before && out.pos == out_before))
-                return CreatePipelineCache({});
+                return false;
         }
         Aot::cache_bytes_done.fetch_add(n, std::memory_order_relaxed);
     }
-    if (frame_left != 0 || out.pos != raw.size()) return CreatePipelineCache({});
+    if (frame_left != 0 || out.pos != raw.size()) return false;
     const Clock::time_point t_unpack = Clock::now();
-    if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw))
-        return CreatePipelineCache({});
+    if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw)) return false;
     const Clock::time_point t_hash = Clock::now();
-    CreatePipelineCache(raw);
+    if (!CreatePipelineCache(raw)) return false;
     const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
     pipeline_cache_hash = hdr.raw_hash;
-    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed)", raw.size() / 1048576.0, hdr.packed_size / 1048576.0));
+    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed) from {}, to be rewritten as {}", raw.size() / 1048576.0,
+                          hdr.packed_size / 1048576.0, path.filename().string(), PipelineFilePath(ShaderCache::Instance()).filename().string()));
     Gow3::Log(std::format("TEMP pipeline cache load ms: read+unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_unpack),
                           ms(t_unpack, t_hash), ms(t_hash, t_create)));
+    return true;
 }
 
-// A save serializes, hashes and compresses the whole cache while the driver holds it (its compiles wait): only at the exit
-// and at the end of the startup AOT, never in play. A crash loses the session's pipelines, which the pipeline recipes rebuild.
+// A save serializes and hashes the whole cache while the driver holds it (its compiles wait): only at the exit and at the end
+// of the startup AOT, never in play. A crash loses the session's pipelines, which the pipeline recipes rebuild.
 void Renderer::Impl::SavePipelineCache() {
     ShaderCache& sc = ShaderCache::Instance();
     if (caps.path == ShaderPath::Objects || !pipeline_cache || !sc.Enabled()) return;
     std::scoped_lock l(pipeline_cache_save_lock);
     const u32 before = pipeline_cache_dirty.load(std::memory_order_acquire);
     if (before == 0) return;
+    // The manifest before the driver's data: whatever it lists was in the cache when the data was taken.
+    std::vector<u64> keys;
+    size_t gfx_count = 0;
+    {
+        std::scoped_lock m(manifest_lock);
+        keys.reserve(manifest_gfx.size() + manifest_cs.size());
+        keys.assign(manifest_gfx.begin(), manifest_gfx.end());
+        gfx_count = keys.size();
+        keys.insert(keys.end(), manifest_cs.begin(), manifest_cs.end());
+    }
+    std::sort(keys.begin(), keys.begin() + std::ptrdiff_t(gfx_count));
+    std::sort(keys.begin() + std::ptrdiff_t(gfx_count), keys.end());
     // One serialization when the last size is known (a guess with room), two otherwise or once it outgrew the guess.
     size_t size = pipeline_cache_bytes ? pipeline_cache_bytes + pipeline_cache_bytes / 8 + (1u << 20) : 0;
     std::unique_ptr<u8[]> raw;
@@ -725,41 +863,33 @@ void Renderer::Impl::SavePipelineCache() {
     if (r != VK_SUCCESS || !size) return;
     if (size > kPipelineCacheMax)  // larger than a load takes: the file that loads stays
         return Gow3::Log(std::format("Pipeline cache: {:.1f} MB is past the {} MB limit, not saved", size / 1048576.0, kPipelineCacheMax >> 20));
-    const size_t bound = ZSTD_compressBound(size);
-    const auto packed = std::make_unique_for_overwrite<u8[]>(bound);
-    const size_t packed_size = ZSTD_compress(packed.get(), bound, raw.get(), size, 3);
-    if (ZSTD_isError(packed_size) || !packed_size) return;
-    struct Header {
-        u32 magic, format;
-        u64 binary_seed, raw_size, packed_size, raw_hash;
-    };
-    static_assert(sizeof(Header) == 40);
-    constexpr u32 kMagic = 0x43503347, kFormat = 1;  // "G3PC"
-    const Header hdr{kMagic, kFormat, binary_seed, u64(size), u64(packed_size), PieceHash::Stable64(raw.get(), size)};
-    const auto path = sc.Directory() / (PieceHash::UsesAes() ? "pipeline-cache-hash2-aes.bin" : "pipeline-cache-hash2-xxh.bin");
+    PipelineFileHead head = PipelineHeadOf(pd, caps, blend_interlock);
+    head.gfx_manifest_count = u32(gfx_count), head.cs_manifest_count = u32(keys.size() - gfx_count);
+    const u64 manifest_end = sizeof(head) + keys.size() * sizeof(u64);
+    head.blob_offset = (manifest_end + kPipelineBlobAlign - 1) / kPipelineBlobAlign * kPipelineBlobAlign;
+    head.blob_size = size, head.blob_hash = PieceHash::Stable64(raw.get(), size);
+    head.manifest_hash = PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64));
+    static constexpr u8 kZeros[kPipelineBlobAlign]{};
+    const std::span<const u8> parts[]{{reinterpret_cast<const u8*>(&head), sizeof(head)},
+                                      {reinterpret_cast<const u8*>(keys.data()), keys.size() * sizeof(u64)},
+                                      {kZeros, size_t(head.blob_offset - manifest_end)},
+                                      {raw.get(), size}};
+    const auto path = PipelineFilePath(sc);
     auto tmp = path;
     tmp += ".tmp";
     std::error_code ec;
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-        out.write(reinterpret_cast<const char*>(packed.get()), std::streamsize(packed_size));
-        out.flush();
-        if (!out.good()) {
-            out.close();
-            std::filesystem::remove(tmp, ec);
-            return;
-        }
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
+    if (!Gow3::WriteFileFlushed(tmp, parts) || !Gow3::ReplaceFile(tmp, path)) {
         std::filesystem::remove(tmp, ec);
-        return;
+        return Gow3::Log(std::format("Pipeline cache: cannot write {}", path.filename().string()));
     }
+    // The old pair goes only once the file that holds all of it is in place: any earlier failure leaves it for the next launch.
+    std::filesystem::remove(LegacyPipelineCachePath(sc), ec);
+    std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
     pipeline_cache_bytes = size;
-    pipeline_cache_hash = hdr.raw_hash;
+    pipeline_cache_hash = head.blob_hash;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
-    Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB ({:.1f} MB compressed)", size / 1048576.0, packed_size / 1048576.0));
+    Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,
+                          path.filename().string(), head.gfx_manifest_count, head.cs_manifest_count));
 }
 
 void Renderer::Impl::DestroyShaderRef(const ShaderRef& r) {
@@ -1274,6 +1404,7 @@ CompiledPipeline Renderer::Impl::GetGraphicsPipeline(const ShaderRef& vs, const 
 }
 
 CompiledPipeline Renderer::Impl::KeepPipeline(u64 h, CompiledPipeline pl, PlOrigin origin, u32 us) {
+    if (origin != kPlGplLink) ManifestAdd(manifest_gfx, h);  // a fast link is not in the pipeline cache
     std::unique_lock lock(prog_lock);
     auto [it, inserted] = pipelines.try_emplace(h, pl);
     if (!inserted) {

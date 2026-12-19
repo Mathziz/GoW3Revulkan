@@ -77,6 +77,36 @@ bool ReplaceFile(const std::filesystem::path& source, const std::filesystem::pat
 #endif
 }
 
+bool WriteFileFlushed(const std::filesystem::path& path, std::span<const std::span<const unsigned char>> parts) {
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    for (const auto part : parts)
+        for (size_t done = 0; ok && done < part.size();) {
+            const DWORD want = static_cast<DWORD>(std::min<size_t>(part.size() - done, size_t(1) << 30));
+            DWORD wrote = 0;
+            ok = WriteFile(file, part.data() + done, want, &wrote, nullptr) && wrote == want;
+            done += wrote;
+        }
+    ok = ok && FlushFileBuffers(file);
+    return CloseHandle(file) && ok;
+#else
+    const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (file < 0) return false;
+    bool ok = true;
+    for (const auto part : parts)
+        for (size_t done = 0; ok && done < part.size();) {
+            const ssize_t n = write(file, part.data() + done, part.size() - done);
+            if (n < 0 && errno == EINTR) continue;
+            ok = n > 0;
+            if (ok) done += size_t(n);
+        }
+    ok = ok && fsync(file) == 0;
+    return close(file) == 0 && ok;
+#endif
+}
+
 bool CreateFileExclusive(const std::filesystem::path& path, std::string_view content) {
 #ifdef _WIN32
     // Written whole beside it, then renamed without replacing: nobody reads a half-written file.

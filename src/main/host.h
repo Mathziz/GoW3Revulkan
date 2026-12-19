@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,6 +27,9 @@ inline auto ThreadId() { return static_cast<std::uint32_t>(gettid()); }
 inline void LocalTime(std::tm& tm, std::time_t now) { localtime_r(&now, &tm); }
 #endif
 bool ReplaceFile(const std::filesystem::path& source, const std::filesystem::path& destination);
+// Writes `parts` in order as the whole of `path`, then flushes them to the disk (FlushFileBuffers / fsync): a ReplaceFile after
+// it never puts in place a file whose data a power loss can still drop.
+bool WriteFileFlushed(const std::filesystem::path& path, std::span<const std::span<const unsigned char>> parts);
 // Creates `path` with `content`, only if nothing is there yet: false, leaving it alone, when it exists (another instance
 // created it first). Throws on any other failure.
 bool CreateFileExclusive(const std::filesystem::path& path, std::string_view content);

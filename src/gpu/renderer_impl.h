@@ -963,10 +963,18 @@ struct Renderer::Impl {
     std::unordered_map<u64, u64> vs_outputs;               // VS translation key -> output mask
     std::unordered_map<u64, Variant> variants;
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
-    std::atomic<u32> pipeline_cache_dirty{0};  // pipelines compiled since the last save
+    std::atomic<u32> pipeline_cache_dirty{0};  // pipelines compiled and manifest keys added or dropped since the last save
     std::mutex pipeline_cache_save_lock;
     size_t pipeline_cache_bytes = 0;  // the last save's (or load's) size, under pipeline_cache_save_lock
     u64 pipeline_cache_hash = 0;      // Stable64 of the last save's (or load's) data, under pipeline_cache_save_lock
+    // What the pipeline cache creates without compiling, saved with it in pipelines-*.g3p: graphics by canonical
+    // GraphicsPipelineKey::Hash() (LTO-linked or monolithic, never fast-linked), compute by SPIR-V content. A key goes in once
+    // its create returned, so a save that snapshots them before the driver's data never lists what the data lacks.
+    std::mutex manifest_lock;
+    std::unordered_set<u64> manifest_gfx, manifest_cs;
+    void ManifestAdd(std::unordered_set<u64>& set, u64 key);
+    bool LoadPipelineFile(const std::filesystem::path& path);
+    bool LoadLegacyPipelineCache(const std::filesystem::path& path);
     std::unordered_map<u64, CompiledPipeline> pipelines;   // GraphicsPipelineKey::Hash() -> main/square VkPipeline (under prog_lock)
     // Tier 2 (Gpl): 4-part Graphics Pipeline Library caches (under prog_lock).
     VkPipeline gpl_vi[3]{};                              // Vertex Input Interface: POINT_LIST, LINE_LIST, TRIANGLE_LIST
@@ -1059,7 +1067,7 @@ struct Renderer::Impl {
     u64 BinaryKey(u64 key) const { return ::Gpu::PieceHash::DriverBinaryKey(&key, sizeof(key), binary_seed); }
     std::vector<u8> Binary(VkShaderEXT s);  // the driver's binary of a shader object (empty: not available)
     bool ValidateNativePipelineCacheData(std::span<const u8> data) const;
-    void CreatePipelineCache(std::span<const u8> initial_data = {});
+    bool CreatePipelineCache(std::span<const u8> initial_data = {});  // true: the driver took `initial_data`
     void LoadPipelineCache();
     void SavePipelineCache();  // at the exit and the startup AOT's end only
     void DestroyShaderRef(const ShaderRef& r);
@@ -1103,7 +1111,8 @@ struct Renderer::Impl {
     void TempPlOrigin(u64 h, PlOrigin origin, u32 us);
     void TempPlWait(u64 h);
     void TempPlWrite();
-    // Keeps `pl` as the pipeline of `h`; one another thread kept first wins (this one is destroyed).
+    // Keeps `pl` as the pipeline of `h`; one another thread kept first wins (this one is destroyed). Any origin but kPlGplLink
+    // puts `h` in the manifest.
     CompiledPipeline KeepPipeline(u64 h, CompiledPipeline pl, PlOrigin origin, u32 us = 0);
     void WarmPipelines();
     std::once_flag warm_once;

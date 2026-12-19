@@ -15,11 +15,12 @@ Compiled Renderer::Impl::Compile(Gcn::Stage stage, u64 prog, u64 key, Gcn::Input
     const VkShaderStageFlags next = stage == Gcn::Stage::Vertex ? VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_GEOMETRY_BIT : 0;
     ShaderCache& cache = ShaderCache::Instance();
     Compiled c;
-    auto make_stage = [&](std::span<const u32> words) {
+    auto make_stage = [&](std::span<const u32> words, u64 out_mask) {
         if (caps.path == ShaderPath::Objects) {
             c.s = Create({words.begin(), words.end()}, vk_stage[(int)stage], next);
         } else if (stage == Gcn::Stage::Compute) {
             c.pl = CreateComputePipeline(words);
+            if (c.pl) ManifestAdd(manifest_cs, ShaderCache::ContentHash(words, out_mask));
         } else {
             c.mod = CreateShaderModule(words);
             if (caps.path == ShaderPath::Gpl && c.mod) {
@@ -41,7 +42,7 @@ Compiled Renderer::Impl::Compile(Gcn::Stage stage, u64 prog, u64 key, Gcn::Input
             }
         }
         if (const auto hit = cache.Find(key)) {
-            make_stage(hit->spirv), c.out_mask = hit->out_mask;
+            make_stage(hit->spirv, hit->out_mask), c.out_mask = hit->out_mask;
             if (c.Ready(caps.path, stage)) return c;
         }
     }
@@ -49,7 +50,7 @@ Compiled Renderer::Impl::Compile(Gcn::Stage stage, u64 prog, u64 key, Gcn::Input
     std::vector<u32> spirv;
     u64 mask = 0;
     if (Gcn::EmitSpirv(Gcn::Analyze(in), in, spec, spirv, mask, c.err)) {
-        make_stage(spirv), c.out_mask = mask;  // exported parameters, for the rect list geometry shader
+        make_stage(spirv, mask), c.out_mask = mask;  // exported parameters, for the rect list geometry shader
         if (temp_stats && !spirv.empty() && stage != Gcn::Stage::Compute) {
             std::string e2;
             static const std::vector<u32> vs0 = compiler.Spirv("#version 460\nvoid main() { gl_Position = vec4(0.0); }\n", shaderc_vertex_shader, e2);
@@ -127,6 +128,7 @@ u32 Renderer::Impl::Prepare(u64 key, u64 binary, u32 stage) {
         if (stage == u32(Gcn::Stage::Compute)) {
             ref.pl = CreateComputePipeline(hit->spirv, true);
             if (!ref.pl) ref.pl = CreateComputePipeline(hit->spirv, false);
+            if (ref.pl) ManifestAdd(manifest_cs, ShaderCache::ContentHash(hit->spirv, hit->out_mask));
         } else {
             ref.mod = CreateShaderModule(hit->spirv);
             if (caps.path == ShaderPath::Gpl && ref.mod)
@@ -331,6 +333,7 @@ std::shared_future<CompiledPipeline> Renderer::Impl::AsyncPipeline(u64 h, Shader
             if (caps.cache_control && probe) pl = CreateMonolithicPipeline(vs, ps, gs, state, true);
             if (!pl.main) pl = CreateMonolithicPipeline(vs, ps, gs, state, false), origin = urgent ? kPlMiss : kPlAhead;
             const u32 us = u32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count());
+            if (pl.main) ManifestAdd(manifest_gfx, h);
             CompiledPipeline ret = pl;
             {
                 std::unique_lock lock(prog_lock);
