@@ -657,6 +657,7 @@ constexpr u64 kPipelineBlobAlign = 4096;   // the blob starts on a page of the m
 // CreateGpl*/CreateMonolithicPipeline, the clear-rect VS or RectGs.
 constexpr u64 kPipelineManifestVersion = 1;
 constexpr size_t kManifestRoom = 1024;  // the session's new keys, reserved at the load
+constexpr u32 kManifestMax = 1u << 20;  // keys a load takes per manifest (a corrupt count is not allocated)
 struct alignas(8) PipelineFileHead {
     u32 magic, format;
     u32 vendor_id, device_id;
@@ -740,6 +741,7 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
     const PipelineFileHead now = PipelineHeadOf(pd, caps, blend_interlock);
     PipelineFileHead head{};
     std::vector<u64> keys;
+    bool manifest_ok = false;
     {
         // Mapped only here: the driver does not read pInitialData after vkCreatePipelineCache returns, and on Windows a save's
         // ReplaceFile fails while a view of the file is open.
@@ -762,13 +764,17 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
             return Gow3::Log(std::format("Pipeline cache: {} is damaged, not loaded", name)), false;
         Aot::cache_bytes_done.store(head.blob_size, std::memory_order_relaxed);
         if (!CreatePipelineCache(blob)) return Gow3::Log(std::format("Pipeline cache: the driver refused {}", name)), false;
-        keys.resize(size_t(manifest_end - sizeof(head)) / sizeof(u64));
-        if (!keys.empty()) std::memcpy(keys.data(), file.data + sizeof(head), keys.size() * sizeof(u64));
+        // Copied only when this build would use it and its counts are under the cap: a stale stamp or a corrupt count allocates nothing.
+        manifest_ok = head.build_stamp == now.build_stamp && head.gfx_manifest_count <= kManifestMax && head.cs_manifest_count <= kManifestMax;
+        if (manifest_ok) {
+            keys.resize(size_t(head.gfx_manifest_count) + head.cs_manifest_count);
+            if (!keys.empty()) std::memcpy(keys.data(), file.data + sizeof(head), keys.size() * sizeof(u64));
+        }
     }
-    const std::span<const u64> gfx = std::span<const u64>(keys).first(head.gfx_manifest_count), cs = std::span<const u64>(keys).subspan(head.gfx_manifest_count);
+    const size_t gfx_count = manifest_ok ? head.gfx_manifest_count : 0;
+    const std::span<const u64> gfx = std::span<const u64>(keys).first(gfx_count), cs = std::span<const u64>(keys).subspan(gfx_count);
     const auto ascending = [](std::span<const u64> s) { return std::ranges::adjacent_find(s, std::ranges::greater_equal{}) == s.end(); };
-    const bool manifest_ok = head.build_stamp == now.build_stamp && PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64)) == head.manifest_hash &&
-                             ascending(gfx) && ascending(cs);
+    manifest_ok = manifest_ok && PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64)) == head.manifest_hash && ascending(gfx) && ascending(cs);
     {
         std::scoped_lock l(manifest_lock);
         manifest_gfx.clear(), manifest_cs.clear();
