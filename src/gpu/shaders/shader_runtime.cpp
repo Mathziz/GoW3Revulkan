@@ -742,6 +742,7 @@ void Renderer::Impl::LoadPipelineCache() {
 // and the driver's own header (else both go); the build stamp, the manifest's hash and its order (else only the manifest goes:
 // the blob is the driver's to judge, and the next check finds again what it holds).
 bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
+    const auto start = std::chrono::steady_clock::now();
     const std::string name = path.filename().string();
     const PipelineFileHead now = PipelineHeadOf(pd, caps, blend_interlock);
     PipelineFileHead head{};
@@ -787,8 +788,9 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
         if (manifest_ok) manifest_gfx.insert(gfx.begin(), gfx.end()), manifest_cs.insert(cs.begin(), cs.end());
     }
     pipeline_cache_bytes = size_t(head.blob_size);
-    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {}", head.blob_size / 1048576.0, name,
-                          manifest_ok ? std::format("of {} graphics and {} compute pipelines", gfx.size(), cs.size()) : std::string("stale, checked again")));
+    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {} ({:.0f} ms)", head.blob_size / 1048576.0, name,
+                          manifest_ok ? std::format("of {} graphics and {} compute pipelines", gfx.size(), cs.size()) : std::string("stale, checked again"),
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()));
     return true;
 }
 
@@ -800,6 +802,7 @@ bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) 
     };
     static_assert(sizeof(Header) == 40);
     constexpr u32 kMagic = 0x43503347, kFormat = 1;  // "G3PC"
+    const auto start = std::chrono::steady_clock::now();
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const auto total = in.tellg();
@@ -837,8 +840,9 @@ bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) 
     if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw)) return false;
     if (!CreatePipelineCache(raw)) return false;
     pipeline_cache_bytes = raw.size();
-    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed) from {}, to be rewritten as {}", raw.size() / 1048576.0,
-                          hdr.packed_size / 1048576.0, path.filename().string(), PipelineFilePath(ShaderCache::Instance()).filename().string()));
+    Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed) from {}, to be rewritten as {} ({:.0f} ms)", raw.size() / 1048576.0,
+                          hdr.packed_size / 1048576.0, path.filename().string(), PipelineFilePath(ShaderCache::Instance()).filename().string(),
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()));
     return true;
 }
 

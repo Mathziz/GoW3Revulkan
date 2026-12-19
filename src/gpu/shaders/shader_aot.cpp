@@ -840,10 +840,13 @@ void Renderer::Impl::AotBuild() {
         constexpr size_t kCheckBatch = 1024;
         std::vector<VkPipeline> dead_libraries;
         std::vector<VkShaderModule> dead_modules;
+        const auto check_start = Clock::now();
+        Clock::duration release{};
         for (size_t first = 0; first < pl_jobs.size(); first += kCheckBatch) {
             const size_t count = std::min(kCheckBatch, pl_jobs.size() - first);
             parallel(count, [&](size_t i) { check(pl_jobs[first + i]); });
             if (first + count == pl_jobs.size()) break;
+            const auto release_start = Clock::now();
             dead_libraries.clear(), dead_modules.clear();
             for (const auto& [k, p] : temp.prerast) dead_libraries.push_back(p);
             for (const auto& [k, p] : temp.frag) dead_libraries.push_back(p);
@@ -854,11 +857,15 @@ void Renderer::Impl::AotBuild() {
                 if (i < dead_libraries.size()) vkDestroyPipeline(dev, dead_libraries[i], nullptr);
                 else vkDestroyShaderModule(dev, dead_modules[i - dead_libraries.size()], nullptr);
             });
+            release += Clock::now() - release_start;
         }
-        Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s)\n",
+        const auto check_time = Clock::now() - check_start;
+        Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s; "
+            "graphics check %.0f ms, slice release %.0f ms)\n",
             pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
             compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count(),
+            std::chrono::duration<double, std::milli>(check_time).count(), std::chrono::duration<double, std::milli>(release).count());
         // Both parallel() groups have joined. Only private check libraries and modules
         // move to the worker. No runtime pipelines, cache, renderer or stack references.
         const size_t libraries = temp.prerast.size() + temp.frag.size() + temp.foi.size();
