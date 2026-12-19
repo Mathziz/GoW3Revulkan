@@ -908,6 +908,8 @@ void Renderer::Impl::SavePipelineCache() {
         gfx_count = keys.size();
         keys.insert(keys.end(), manifest_cs.begin(), manifest_cs.end());
     }
+    // A load drops a manifest past kManifestMax: write the empty one it would end up with instead of megabytes it discards.
+    if (gfx_count > kManifestMax || keys.size() - gfx_count > kManifestMax) keys.clear(), gfx_count = 0;
     std::sort(keys.begin(), keys.begin() + std::ptrdiff_t(gfx_count));
     std::sort(keys.begin() + std::ptrdiff_t(gfx_count), keys.end());
     // One serialization when the last size is known (a guess with room), two otherwise or once it outgrew the guess.
@@ -930,10 +932,9 @@ void Renderer::Impl::SavePipelineCache() {
     head.blob_size = size, head.blob_hash = PieceHash::Stable64(raw.get(), size);
     head.manifest_hash = ManifestHashOf(keys, head.gfx_manifest_count, head.cs_manifest_count);
     static constexpr u8 kZeros[kPipelineBlobAlign]{};
-    const std::span<const u8> parts[]{{reinterpret_cast<const u8*>(&head), sizeof(head)},
-                                      {reinterpret_cast<const u8*>(keys.data()), keys.size() * sizeof(u64)},
-                                      {kZeros, size_t(head.blob_offset - manifest_end)},
-                                      {raw.get(), size}};
+    const std::span<const std::byte> parts[]{std::as_bytes(std::span{&head, 1}), std::as_bytes(std::span{keys}),
+                                             std::as_bytes(std::span{kZeros, size_t(head.blob_offset - manifest_end)}),
+                                             std::as_bytes(std::span{raw.get(), size})};
     const auto path = PipelineFilePath(sc);
     const std::string name = path.filename().string();
     // Named for this process: another instance's save never truncates, renames or removes it, so a ReplaceFile that succeeds put

@@ -77,7 +77,7 @@ bool ReplaceFile(const std::filesystem::path& source, const std::filesystem::pat
 #endif
 }
 
-bool WriteFileFlushed(const std::filesystem::path& path, std::span<const std::span<const unsigned char>> parts) {
+bool WriteFileFlushed(const std::filesystem::path& path, std::span<const std::span<const std::byte>> parts) {
 #ifdef _WIN32
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
