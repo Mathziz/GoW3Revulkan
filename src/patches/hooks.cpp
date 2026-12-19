@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <SDL3/SDL.h>
 #ifdef _WIN32
@@ -789,8 +790,10 @@ struct Stream {
     u64 head;
     const u32 *seg, *cursor;
     u32 sh[0x260], reg[12], reg_set;
-    u64 sh_set[0x260 / 64];
+    u64 sh_set[(0x260 + 63) / 64];
 };
+// Apply sets a bit for every r < 0x260 and Log reads the compute user registers up to 0x24f: one bit for each sh slot.
+static_assert(std::extent_v<decltype(Stream::sh_set)> * 64 >= std::extent_v<decltype(Stream::sh)>);
 thread_local Stream streams[4];
 thread_local u32 victim;
 
