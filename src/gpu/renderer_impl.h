@@ -972,6 +972,9 @@ struct Renderer::Impl {
     std::mutex manifest_lock;
     std::unordered_set<u64> manifest_gfx, manifest_cs;
     void ManifestAdd(std::unordered_set<u64>& set, u64 key);
+    // A listed key whose create with FAIL_ON_COMPILE failed (the driver's own disk cache was cleared, say): out, and the file
+    // is written again even when nothing new was compiled. The next AOT check builds it again.
+    void ManifestDrop(std::unordered_set<u64>& set, u64 key);
     bool LoadPipelineFile(const std::filesystem::path& path);
     bool LoadLegacyPipelineCache(const std::filesystem::path& path);
     std::unordered_map<u64, CompiledPipeline> pipelines;   // GraphicsPipelineKey::Hash() -> main/square VkPipeline (under prog_lock)

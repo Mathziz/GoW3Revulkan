@@ -706,6 +706,11 @@ void Renderer::Impl::ManifestAdd(std::unordered_set<u64>& set, u64 key) {
     if (set.insert(key).second) pipeline_cache_dirty.fetch_add(1, std::memory_order_relaxed);  // the next save writes it
 }
 
+void Renderer::Impl::ManifestDrop(std::unordered_set<u64>& set, u64 key) {
+    std::scoped_lock l(manifest_lock);
+    if (set.erase(key)) pipeline_cache_dirty.fetch_add(1, std::memory_order_relaxed);
+}
+
 void Renderer::Impl::LoadPipelineCache() {
     if (caps.path == ShaderPath::Objects) return;
     const ShaderCache& sc = ShaderCache::Instance();
@@ -1366,6 +1371,7 @@ CompiledPipeline Renderer::Impl::GetGraphicsPipeline(const ShaderRef& vs, const 
             const VkPipeline libs[4]{vi, prerast, fs, foi};
             CompiledPipeline pl = LinkGplPair(libs, foi_sq, true, true);
             const PlOrigin origin = pl.main ? kPlGplLto : kPlGplLink;
+            if (!pl.main && caps.cache_control) ManifestDrop(manifest_gfx, h);
             if (!pl.main) pl = LinkGplPair(libs, foi_sq, false, false);
             if (pl.main) return pm[rh] = KeepPipeline(h, pl, origin);
         }
@@ -1373,8 +1379,10 @@ CompiledPipeline Renderer::Impl::GetGraphicsPipeline(const ShaderRef& vs, const 
     // A pipeline in the pipeline cache (built by the AOT or an earlier run) still costs the driver a load. Async: the load
     // runs on a worker ahead of the compiles, and the draw waits a frame or two instead of the recording; Sync: here.
     const bool probe_here = Jit::mode != Jit::Mode::Async;
-    if (!stats.trace && caps.cache_control && probe_here)
+    if (!stats.trace && caps.cache_control && probe_here) {
         if (const CompiledPipeline hit = CreateMonolithicPipeline(vs, ps, gs, gkey.state, true); hit.main) return pm[rh] = KeepPipeline(h, hit, kPlHit);
+        ManifestDrop(manifest_gfx, h);
+    }
     if (stats.trace) {
         const CompiledPipeline created = CreateMonolithicPipeline(vs, ps, gs, gkey.state, false);
         return created.main ? pm[rh] = KeepPipeline(h, created, kPlTrace) : CompiledPipeline{};
@@ -1547,9 +1555,11 @@ void Renderer::Impl::WarmPipelines() {
             if (vi && prerast && fs && foi && (!need_sq || foi_sq)) {
                 const VkPipeline libs[4]{vi, prerast, fs, foi};
                 pl = LinkGplPair(libs, foi_sq, true, true);
+                if (!pl.main) ManifestDrop(manifest_gfx, h);
             }
         } else {
             pl = CreateMonolithicPipeline(vs, ps, gs, gk.state, true);
+            if (!pl.main) ManifestDrop(manifest_gfx, h);
         }
         if (pl.main) KeepPipeline(h, pl, kPlWarm);
     }

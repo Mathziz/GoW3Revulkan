@@ -331,6 +331,7 @@ std::shared_future<CompiledPipeline> Renderer::Impl::AsyncPipeline(u64 h, Shader
             const auto t = std::chrono::steady_clock::now();
             PlOrigin origin = urgent ? kPlHit : kPlAheadHit;
             if (caps.cache_control && probe) pl = CreateMonolithicPipeline(vs, ps, gs, state, true);
+            if (!pl.main && caps.cache_control && probe) ManifestDrop(manifest_gfx, h);
             if (!pl.main) pl = CreateMonolithicPipeline(vs, ps, gs, state, false), origin = urgent ? kPlMiss : kPlAhead;
             const u32 us = u32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count());
             if (pl.main) ManifestAdd(manifest_gfx, h);
