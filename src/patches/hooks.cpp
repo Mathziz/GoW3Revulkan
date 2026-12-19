@@ -141,7 +141,7 @@ char* PS4_SYSV_ABI CinematicPath(const char* name, char* output, int size, u64 f
         CompareCaseInsensitive(name + length - 4, ".bsf") == 0) {
         thread_local std::string chosen;
         const bool opening = CompareCaseInsensitive(name, "OPENINGINT.BSF") == 0;
-        for (const std::string candidate : {"4K/" + std::string(name), std::string(opening ? "4K/OPENINGINT_nomos8k_30.0fps_3840x2160.bsf" : "")}) {
+        for (const std::string& candidate : {"4K/" + std::string(name), std::string(opening ? "4K/OPENINGINT_nomos8k_30.0fps_3840x2160.bsf" : "")}) {
             if (candidate.empty()) continue;
             char guest[512]{};
             original_cinematic_path(candidate.c_str(), guest, int(sizeof(guest)), flags);
