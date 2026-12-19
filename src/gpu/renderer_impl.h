@@ -294,6 +294,9 @@ struct Renderer::Impl {
 
     // ---- Locks, stats counters and stall tracking (vk_gpu.cpp) ----
     // Recording threads: one lock per group of shared state, taken in this order when nested (res, then the others).
+    // Nested pairs in use (outer -> inner; taking one the other way can deadlock): res_lock -> queue_lock (Once),
+    // res_lock -> targets_lock and res_lock -> image_lock (GetTarget, ImageMemory), prog_lock -> temp_pl_lock (KeepPipeline),
+    // stage_lock -> note_lock (Stage failures). BindPages releases bind_lock before RestagePage takes stage_lock.
     std::recursive_mutex res_lock;  // textures, samplers, targets, bindless elements, uploads, frame temporaries, Once
     std::shared_mutex prog_lock;    // shaders, slots, vs_outputs, rect_gs, compiling
     std::mutex note_lock, bind_lock, stage_lock;
@@ -1148,7 +1151,7 @@ struct Renderer::Impl {
     static inline thread_local bool in_worker = false;                // recording a parallel block
     VkQueue xfer = VK_NULL_HANDLE;
     std::mutex own_xfer_lock;
-    std::mutex* xfer_lock = &own_xfer_lock;
+    std::mutex* xfer_lock = &own_xfer_lock;  // queue_lock itself when the GPU has no second queue (xfer == queue)
     VkSemaphore copied = VK_NULL_HANDLE, bound_sem = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<VkBufferCopy> back;  // GPU writes copied to `rb`: guest address, rb offset, size
