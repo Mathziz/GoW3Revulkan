@@ -2,7 +2,14 @@
 // Shader runtime: identifies a draw's programs, builds the translation key and gets the shader object, translating on a miss.
 #include "gpu/shaders/shader_runtime.h"
 #include <bit>
+#include <cerrno>
+#include <charconv>
 #include <cstddef>
+#include <limits>
+#include <system_error>
+#ifndef _WIN32
+#include <csignal>
+#endif
 #include <zstd.h>
 #include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_jit.h"
@@ -705,17 +712,54 @@ std::filesystem::path LegacyPipelineCheckPath(const ShaderCache& sc) {
     return sc.Directory() / (PieceHash::UsesAes() ? "pipeline-validated-hash2-aes.bin" : "pipeline-validated-hash2-xxh.bin");
 }
 
-// What a save that died between its write and its rename left of `name` (<name>.<pid>.tmp, or the shared <name>.tmp of older
-// builds). A save takes seconds: a file this old belongs to no save still running.
-void RemoveStaleTemporaries(const std::filesystem::path& dir, std::string_view name) {
-    constexpr auto kStale = std::chrono::minutes(10);
-    const auto now = std::filesystem::file_time_type::clock::now();
-    std::error_code ec, entry_ec;
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string f = it->path().filename().string();
-        if (f.size() <= name.size() + 1 || !f.starts_with(name) || f[name.size()] != '.' || !f.ends_with(".tmp")) continue;
-        const auto written = it->last_write_time(entry_ec);
-        if (!entry_ec && now - written > kStale) std::filesystem::remove(it->path(), entry_ec);
+using NativeView = std::basic_string_view<std::filesystem::path::value_type>;
+#ifdef _WIN32
+constexpr NativeView kTemporarySuffix = L".tmp";
+#else
+constexpr NativeView kTemporarySuffix = ".tmp";
+#endif
+
+// A process this one may not open still runs: only a pid that is gone frees its file.
+bool ProcessRunning(u32 pid) {
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD exit_code = 0;
+    const bool running = !GetExitCodeProcess(process, &exit_code) || exit_code == STILL_ACTIVE;
+    CloseHandle(process);
+    return running;
+#else
+    if (pid > u32(std::numeric_limits<pid_t>::max())) return false;
+    return kill(pid_t(pid), 0) == 0 || errno == EPERM;
+#endif
+}
+
+// What a save that died between its write and its rename left of `name` (<name>.<pid>.tmp). A save takes seconds: a regular file
+// this old, whose process is gone, belongs to no save still running. Names are compared as the native string, which a
+// directory with a name outside the code page would make .string() throw on.
+void RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name) {
+    try {
+        constexpr auto kStale = std::chrono::minutes(10);
+        constexpr size_t kPidDigitsMax = 10;  // a u32
+        const auto now = std::filesystem::file_time_type::clock::now();
+        std::error_code ec, entry_ec;
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::path file = it->path().filename();
+            const NativeView f = file.native();
+            if (f.size() <= name.size() + kTemporarySuffix.size() || !f.starts_with(name) || f[name.size()] != '.' || !f.ends_with(kTemporarySuffix)) continue;
+            const NativeView digits = f.substr(name.size() + 1, f.size() - name.size() - 1 - kTemporarySuffix.size());
+            if (digits.empty() || digits.size() > kPidDigitsMax) continue;
+            char text[kPidDigitsMax];
+            size_t length = 0;
+            for (; length < digits.size() && digits[length] >= '0' && digits[length] <= '9'; ++length) text[length] = char(digits[length]);
+            u32 pid = 0;
+            if (length != digits.size() || std::from_chars(text, text + length, pid).ec != std::errc{}) continue;
+            const bool regular = it->is_regular_file(entry_ec);
+            if (entry_ec || !regular || it->is_symlink(entry_ec) || entry_ec) continue;
+            const auto written = it->last_write_time(entry_ec);
+            if (!entry_ec && now - written > kStale && !ProcessRunning(pid)) std::filesystem::remove(it->path(), entry_ec);
+        }
+    } catch (...) {
     }
 }
 } // namespace
@@ -903,9 +947,9 @@ void Renderer::Impl::SavePipelineCache() {
     // The old pair goes only once the file that holds all of it is in place: any earlier failure leaves it for the next launch.
     std::filesystem::remove(LegacyPipelineCachePath(sc), ec);
     std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
-    RemoveStaleTemporaries(sc.Directory(), name);
     pipeline_cache_bytes = size;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
+    RemoveStaleTemporaries(sc.Directory(), path.filename().native());
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,
                           path.filename().string(), head.gfx_manifest_count, head.cs_manifest_count));
 }
