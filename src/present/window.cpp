@@ -603,6 +603,9 @@ void RunEventLoop(const std::filesystem::path& log_path, const std::filesystem::
         }
         break;
     }
+    // Saved before the shutdown steps too: without --debug the session's lines sit in the ring until a flush, and any step
+    // below that stalls (a device lost, a copy that never ends) or a kill meanwhile would leave none of them on disk.
+    try { FlushLog(log_path); } catch (...) {}
     // Guest threads cannot be unwound; the process ends with the window.
 #ifdef _WIN32
     if (sticky_saved) SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof(sticky_keys), &sticky_keys, 0);
