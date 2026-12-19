@@ -698,6 +698,20 @@ std::filesystem::path LegacyPipelineCachePath(const ShaderCache& sc) {
 std::filesystem::path LegacyPipelineCheckPath(const ShaderCache& sc) {
     return sc.Directory() / (PieceHash::UsesAes() ? "pipeline-validated-hash2-aes.bin" : "pipeline-validated-hash2-xxh.bin");
 }
+
+// What a save that died between its write and its rename left of `name` (<name>.<pid>.tmp, or the shared <name>.tmp of older
+// builds). A save takes seconds: a file this old belongs to no save still running.
+void RemoveStaleTemporaries(const std::filesystem::path& dir, std::string_view name) {
+    constexpr auto kStale = std::chrono::minutes(10);
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::error_code ec, entry_ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string f = it->path().filename().string();
+        if (f.size() <= name.size() + 1 || !f.starts_with(name) || f[name.size()] != '.' || !f.ends_with(".tmp")) continue;
+        const auto written = it->last_write_time(entry_ec);
+        if (!entry_ec && now - written > kStale) std::filesystem::remove(it->path(), entry_ec);
+    }
+}
 } // namespace
 
 void Renderer::Impl::ManifestAdd(std::unordered_set<u64>& set, u64 key) {
@@ -862,16 +876,19 @@ void Renderer::Impl::SavePipelineCache() {
                                       {kZeros, size_t(head.blob_offset - manifest_end)},
                                       {raw.get(), size}};
     const auto path = PipelineFilePath(sc);
-    auto tmp = path;
-    tmp += ".tmp";
+    const std::string name = path.filename().string();
+    // Named for this process: another instance's save never truncates, renames or removes it, so a ReplaceFile that succeeds put
+    // this file in place, whole.
+    const auto tmp = sc.Directory() / std::format("{}.{}.tmp", name, Gow3::ProcessId());
     std::error_code ec;
     if (!Gow3::WriteFileFlushed(tmp, parts) || !Gow3::ReplaceFile(tmp, path)) {
         std::filesystem::remove(tmp, ec);
-        return Gow3::Log(std::format("Pipeline cache: cannot write {}", path.filename().string()));
+        return Gow3::Log(std::format("Pipeline cache: cannot write {}", name));
     }
     // The old pair goes only once the file that holds all of it is in place: any earlier failure leaves it for the next launch.
     std::filesystem::remove(LegacyPipelineCachePath(sc), ec);
     std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
+    RemoveStaleTemporaries(sc.Directory(), name);
     pipeline_cache_bytes = size;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,

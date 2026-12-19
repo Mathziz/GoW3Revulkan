@@ -20,10 +20,12 @@ namespace Gow3 {
 #ifdef _WIN32
 inline constexpr auto ExecutableName = L"gow3.exe";
 [[gnu::always_inline]] inline auto ThreadId() { return GetCurrentThreadId(); }
+inline auto ProcessId() { return GetCurrentProcessId(); }
 inline void LocalTime(std::tm& tm, std::time_t now) { localtime_s(&tm, &now); }
 #else
 inline constexpr auto ExecutableName = "gow3";
 inline auto ThreadId() { return static_cast<std::uint32_t>(gettid()); }
+inline auto ProcessId() { return static_cast<std::uint32_t>(getpid()); }
 inline void LocalTime(std::tm& tm, std::time_t now) { localtime_r(&now, &tm); }
 #endif
 bool ReplaceFile(const std::filesystem::path& source, const std::filesystem::path& destination);
