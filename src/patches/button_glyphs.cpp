@@ -617,7 +617,7 @@ int PatchWad(const char* guest, const std::filesystem::path& host, const Label* 
         const std::string name(raw, std::find(raw, raw + 56, '\0'));
         if (tag == 0 && name == "EntityCount") size = 0;
         if (offset + 0x40 + size > file_size) break;
-        const u64 start = offset + 0x40, end = start + size;
+        const u64 start = offset + 0x40;
         offset = start + ((size + 15) & ~u64(15));
         if (name.size() < 14 || !name.ends_with(".dds")) continue;
         const auto texture = std::ranges::find_if(textures, [&](const Texture& t) { return name.compare(0, 10, t.id) == 0; });
