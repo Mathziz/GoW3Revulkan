@@ -669,7 +669,7 @@ struct alignas(8) PipelineFileHead {
     u64 blob_offset;              // a multiple of kPipelineBlobAlign
     u64 blob_size;
     u64 blob_hash;                // Stable64 of the blob
-    u64 manifest_hash;            // Stable64 of both manifests as stored, each sorted
+    u64 manifest_hash;            // ManifestHashOf both manifests as stored, each sorted
 };
 static_assert(sizeof(PipelineFileHead) == 96 && alignof(PipelineFileHead) == 8);
 static_assert(offsetof(PipelineFileHead, build_stamp) == 40 && offsetof(PipelineFileHead, blob_offset) == 64);
@@ -689,6 +689,11 @@ PipelineFileHead PipelineHeadOf(VkPhysicalDevice pd, const DynamicCaps& caps, bo
     const u64 parts[]{kAotCacheVersion, kPipelineManifestVersion, u64(caps.path), u64(blend_interlock), capbits};
     h.build_stamp = PieceHash::Stable64(parts, sizeof(parts));
     return h;
+}
+
+// Seeded with both counts: the keys alone hash the same wherever the graphics manifest ends and the compute one starts.
+u64 ManifestHashOf(std::span<const u64> keys, u32 gfx_count, u32 cs_count) {
+    return PieceHash::Stable64Seeded(keys.data(), keys.size_bytes(), u64(gfx_count) << 32 | cs_count);
 }
 
 std::filesystem::path PipelineFilePath(const ShaderCache& sc) { return sc.Directory() / (PieceHash::UsesAes() ? "pipelines-aes.g3p" : "pipelines-xxh.g3p"); }
@@ -774,7 +779,7 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
     const size_t gfx_count = manifest_ok ? head.gfx_manifest_count : 0;
     const std::span<const u64> gfx = std::span<const u64>(keys).first(gfx_count), cs = std::span<const u64>(keys).subspan(gfx_count);
     const auto ascending = [](std::span<const u64> s) { return std::ranges::adjacent_find(s, std::ranges::greater_equal{}) == s.end(); };
-    manifest_ok = manifest_ok && PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64)) == head.manifest_hash && ascending(gfx) && ascending(cs);
+    manifest_ok = manifest_ok && ManifestHashOf(keys, head.gfx_manifest_count, head.cs_manifest_count) == head.manifest_hash && ascending(gfx) && ascending(cs);
     {
         std::scoped_lock l(manifest_lock);
         manifest_gfx.clear(), manifest_cs.clear();
@@ -875,7 +880,7 @@ void Renderer::Impl::SavePipelineCache() {
     const u64 manifest_end = sizeof(head) + keys.size() * sizeof(u64);
     head.blob_offset = (manifest_end + kPipelineBlobAlign - 1) / kPipelineBlobAlign * kPipelineBlobAlign;
     head.blob_size = size, head.blob_hash = PieceHash::Stable64(raw.get(), size);
-    head.manifest_hash = PieceHash::Stable64(keys.data(), keys.size() * sizeof(u64));
+    head.manifest_hash = ManifestHashOf(keys, head.gfx_manifest_count, head.cs_manifest_count);
     static constexpr u8 kZeros[kPipelineBlobAlign]{};
     const std::span<const u8> parts[]{{reinterpret_cast<const u8*>(&head), sizeof(head)},
                                       {reinterpret_cast<const u8*>(keys.data()), keys.size() * sizeof(u64)},
