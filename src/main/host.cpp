@@ -13,6 +13,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #ifdef _WIN32
 #include <shellapi.h>
 #else
@@ -406,9 +407,11 @@ void TryLog(std::string_view message) {
 
 void FlushLog(const std::filesystem::path& path) {
     // The host CRT streams are separate from gow3.log. Flush before taking log_mutex.
-    std::fflush(stdout);
-    std::fflush(stderr);
+    const int out_status = std::fflush(stdout), err_status = std::fflush(stderr);
+    const bool host_flushed = out_status == 0 && err_status == 0;
     std::scoped_lock lock(log_mutex);
+    static bool host_flush_reported = false;
+    if (!host_flushed && !std::exchange(host_flush_reported, true)) Append("Flush of the host stdout/stderr failed");
     if (debug_file != invalid_file) {
         // Written through already, but only into the OS cache, which a hang of the whole system loses.
 #ifdef _WIN32
