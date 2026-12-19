@@ -321,7 +321,6 @@ bool Renderer::Impl::Setup(std::string& error) {
 
 Renderer::Renderer() : d(std::make_unique<Impl>()) {}
 Renderer::~Renderer() {
-    if (d->aot_cleanup.joinable()) d->aot_cleanup.join();
     if (!d->dev) return;
     {
         std::scoped_lock lock(d->pool_lock);

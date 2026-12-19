@@ -118,7 +118,6 @@ void SaveKept(const std::filesystem::path& path, u64 stamp, const std::vector<Ke
     std::filesystem::rename(temporary, path, ec);
 }
 
-constexpr u32 kVendorNvidia = 0x10de;
 constexpr u32 kKeptPlMagic = 0x50433347, kKeptPlFormat = 2;  // "G3CP"; 2: ContractedPipeline with its gate
 struct KeptPlHead { u32 magic, format; u64 stamp; u32 count, reserved; };
 
@@ -836,7 +835,7 @@ void Renderer::Impl::AotBuild() {
         // the code heap its libraries grew (+127 MB with 15.9k alive at once, none of it back once destroyed) but reuses it. A
         // slice holds at most two libraries per job (~8 KB each): ~16 MB at the peak instead of the whole check's, for a few
         // PS libraries made again. The VS-sorted slices keep that to the PS shared across VS groups. The last slice and the
-        // output libraries (a few hundred, shared by all) go with the cleanup below.
+        // output libraries (a few hundred, shared by all) go with `owner` below.
         constexpr size_t kCheckBatch = 1024;
         std::vector<VkPipeline> dead_libraries;
         std::vector<VkShaderModule> dead_modules;
@@ -866,28 +865,7 @@ void Renderer::Impl::AotBuild() {
             compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
             std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count(),
             std::chrono::duration<double, std::milli>(check_time).count(), std::chrono::duration<double, std::milli>(release).count());
-        // Both parallel() groups have joined. Only private check libraries and modules
-        // move to the worker. No runtime pipelines, cache, renderer or stack references.
-        const size_t libraries = temp.prerast.size() + temp.frag.size() + temp.foi.size();
-        const size_t modules = temp.mods.size();
-        const char* option = std::getenv("GOW3_ASYNC_AOT_CLEANUP");
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(pd, &props);
-        if ((libraries || modules) && props.vendorID == kVendorNvidia && (!option || std::string_view(option) == "1")) {
-            try {
-                aot_cleanup = std::jthread([batch = std::move(owner), libraries, modules]() mutable {
-                    const auto start = Clock::now();
-                    batch.reset();
-                    const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-                    try {
-                        Say("AOT: async cleanup %.0f ms (%zu libraries, %zu modules)\n", elapsed, libraries, modules);
-                    } catch (...) {}  // Logging cannot abort a completed cleanup.
-                });
-            } catch (const std::exception&) {
-                // A failed launch destroys the owning closure on this thread.
-                Say("AOT: cleanup worker unavailable, released synchronously\n");
-            }
-        }
+        // Both parallel() groups have joined: the last slice and the output libraries go with `owner` at the end of this scope.
     }
 
     Aot::SetPhase(Aot::Phase::Finalizing);

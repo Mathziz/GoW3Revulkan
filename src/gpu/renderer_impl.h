@@ -1047,7 +1047,6 @@ struct Renderer::Impl {
     bool task_stop = false;
     void Queue(std::function<void()> task, u32 priority);
     void StopCompilers();
-    std::jthread aot_cleanup;  // Joined before renderer teardown, even for a borrowed device.
     void AotBuild();
     // shader_contract.cpp: the draw configurations the catalog implies, as recipes (translation keys the runtime would compute),
     // and the pipelines they imply (gated on PS programs the recipes must meet, scene sample count 0).
