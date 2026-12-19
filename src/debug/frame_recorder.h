@@ -2,7 +2,6 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
 #include <memory>
 #include <vector>
 #include "debug/debug.h"
@@ -50,12 +49,6 @@ template <class T> struct Ring {
     void Commit() { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
     u64 End() const { return n.load(std::memory_order_acquire); }
     // The records before `end` (End() when the header was written: the threads go on recording), oldest first.
-    void Write(FILE* f, u64 end) const {
-        for (u64 i = end > kRing ? end - kRing : 0; i < end;) {
-            const u64 run = std::min(end - i, kRing - i % kRing);
-            std::fwrite(&v[i % kRing], sizeof(T), run, f), i += run;
-        }
-    }
     void AppendTo(std::vector<u8>& out, u64 end) const {
         for (u64 i = end > kRing ? end - kRing : 0; i < end;) {
             const u64 run = std::min(end - i, kRing - i % kRing);
