@@ -342,7 +342,9 @@ void Renderer::Impl::AotBuild() {
     const auto weight = [](const Job& job) { return 64u + u32((job.code.size() ? job.code.size() : job.prog ? job.prog->size : 0) / 4); };
     // Builds the jobs. Prints what came of them (the first runs of a generator are read from this).
     const auto run = [&](const char* what, std::vector<Job>& jobs) {
-        if (!jobs.empty()) Gow3::BeginAotBuild();
+        // A job without code (its program is not in the game's files) never compiles: alone it must not re-arm the cooldown.
+        // Armed before the work, so a crash in the translator or the driver trips the breaker for the next launch.
+        if (std::ranges::any_of(jobs, [](const Job& j) { return j.spirv || j.prog || !j.code.empty(); })) Gow3::BeginAotBuild();
         emitted = stored = binaries = missing = failed = 0, spirv_bytes = binary_bytes = emit_ns = driver_ns = 0, reasons.clear();
         const auto start = std::chrono::steady_clock::now();
         const auto since = [](std::chrono::steady_clock::time_point t) { return u64((std::chrono::steady_clock::now() - t).count()); };
@@ -639,6 +641,8 @@ void Renderer::Impl::AotBuild() {
                                     std::memcmp(&pl_check_last, &pl_check, sizeof(pl_check)) == 0;
         if (!checked_before)
             for (size_t i = 0; i < compute_keys.size() + pl_jobs.size(); ++i) cache.PipelineQueued();
+        // The check creates libraries and pipelines in the driver even when all are cached: a crash there trips the breaker too.
+        if (!checked_before && (!compute_keys.empty() || !pl_jobs.empty())) Gow3::BeginAotBuild();
 
         struct AotCleanup {
             explicit AotCleanup(VkDevice device) : dev(device) {}
@@ -657,7 +661,6 @@ void Renderer::Impl::AotBuild() {
         auto owner = std::make_unique<AotCleanup>(dev);
         auto& temp = *owner;
         std::mutex aot_lock;
-        std::once_flag aot_begin_once;
         std::atomic<u32> cs_cached{0}, cs_compiled{0}, cs_failed{0};
         std::atomic<u32> pl_cached{0}, pl_compiled{0}, pl_skipped{0}, pl_failed{0};
         std::atomic<size_t> wad_compiled{0};
@@ -681,7 +684,6 @@ void Renderer::Impl::AotBuild() {
                     vkDestroyPipeline(dev, pl, nullptr);
                     ++cs_cached;
                 } else {
-                    std::call_once(aot_begin_once, Gow3::BeginAotBuild);
                     pl = CreateComputePipeline(hit->spirv, false);
                     if (pl) {
                         vkDestroyPipeline(dev, pl, nullptr);
@@ -843,7 +845,6 @@ void Renderer::Impl::AotBuild() {
                     cache.PipelineCompleted();
                     return;
                 }
-                std::call_once(aot_begin_once, Gow3::BeginAotBuild);
                 if (const CompiledPipeline built = LinkGplPair(libs, foi_sq, true, false); built.main) {
                     vkDestroyPipeline(dev, built.main, nullptr);
                     if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
@@ -868,7 +869,6 @@ void Renderer::Impl::AotBuild() {
                 cache.PipelineCompleted();
                 return;
             }
-            std::call_once(aot_begin_once, Gow3::BeginAotBuild);
             if (const CompiledPipeline built = CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, false); built.main) {
                 vkDestroyPipeline(dev, built.main, nullptr);
                 if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
