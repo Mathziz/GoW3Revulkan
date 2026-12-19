@@ -516,12 +516,9 @@ void Renderer::Impl::AotBuild() {
     Aot::SetPhase(Aot::Phase::Variants);
     run("contract", jobs);
 
-    using Clock = std::chrono::steady_clock;  // TEMP: the build's tail after the pipeline checks
-    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    Clock::time_point t_cleanup = Clock::now();
+    using Clock = std::chrono::steady_clock;
     if (caps.path != ShaderPath::Objects) {
         Aot::SetPhase(Aot::Phase::Pipelines);
-        Say("TEMP AOT heap before pipeline check: %s\n", BudgetText().c_str());
         const auto pl_start = std::chrono::steady_clock::now();
         struct PlJob {
             GraphicsPipelineKey gkey;
@@ -841,16 +838,12 @@ void Renderer::Impl::AotBuild() {
         // PS libraries made again. The VS-sorted slices keep that to the PS shared across VS groups. The last slice and the
         // output libraries (a few hundred, shared by all) go with the cleanup below.
         constexpr size_t kCheckBatch = 1024;
-        size_t peak_libraries = 0;
-        double release_ms = 0;  // TEMP: what the slices' destruction adds to the check
         std::vector<VkPipeline> dead_libraries;
         std::vector<VkShaderModule> dead_modules;
         for (size_t first = 0; first < pl_jobs.size(); first += kCheckBatch) {
             const size_t count = std::min(kCheckBatch, pl_jobs.size() - first);
             parallel(count, [&](size_t i) { check(pl_jobs[first + i]); });
-            peak_libraries = std::max(peak_libraries, temp.prerast.size() + temp.frag.size() + temp.foi.size());
             if (first + count == pl_jobs.size()) break;
-            const auto release_start = Clock::now();
             dead_libraries.clear(), dead_modules.clear();
             for (const auto& [k, p] : temp.prerast) dead_libraries.push_back(p);
             for (const auto& [k, p] : temp.frag) dead_libraries.push_back(p);
@@ -861,18 +854,11 @@ void Renderer::Impl::AotBuild() {
                 if (i < dead_libraries.size()) vkDestroyPipeline(dev, dead_libraries[i], nullptr);
                 else vkDestroyShaderModule(dev, dead_modules[i - dead_libraries.size()], nullptr);
             });
-            release_ms += ms(release_start, Clock::now());
         }
-        Say("TEMP AOT check slices: %zu of up to %zu jobs, peak %zu libraries alive, release %.0f ms\n", (pl_jobs.size() + kCheckBatch - 1) / kCheckBatch,
-            kCheckBatch, peak_libraries, release_ms);
-
         Say("AOT: pipelines: %zu graphics (%u cached, %u compiled, %u skipped, %u failed), %zu compute (%u cached, %u compiled, %u failed) (%.1f s)\n",
             pl_jobs.size(), pl_cached.load(), pl_compiled.load(), pl_skipped.load(), pl_failed.load(),
             compute_keys.size(), cs_cached.load(), cs_compiled.load(), cs_failed.load(),
             std::chrono::duration<double>(std::chrono::steady_clock::now() - pl_start).count());
-        Say("TEMP AOT heap after pipeline check (%zu libraries, %zu modules alive): %s\n", temp.prerast.size() + temp.frag.size() + temp.foi.size(),
-            temp.mods.size(), BudgetText().c_str());
-        t_cleanup = Clock::now();
         // Both parallel() groups have joined. Only private check libraries and modules
         // move to the worker. No runtime pipelines, cache, renderer or stack references.
         const size_t libraries = temp.prerast.size() + temp.frag.size() + temp.foi.size();
@@ -896,21 +882,14 @@ void Renderer::Impl::AotBuild() {
             }
         }
     }
-    const Clock::time_point t_keys = Clock::now();
 
     Aot::SetPhase(Aot::Phase::Finalizing);
     for (u32 f = 0; f < index.files.size(); ++f)
         if (const std::string name = f ? WadName(index.files[f].c_str()) : "EBOOT"; !name.empty() && !wad_keys[f].empty())
             cache.SetWadKeys(name, wad_keys[f], wad_binaries[f]);
-    const Clock::time_point t_hot = Clock::now();
     give_hot();  // again, with the binaries this build made
-    const Clock::time_point t_save = Clock::now();
     if (caps.path != ShaderPath::Objects) SavePipelineCache();
-    const Clock::time_point t_finish = Clock::now();
     cache.Finish();
-    const Clock::time_point t_end = Clock::now();
-    Say("TEMP AOT tail ms: cleanup %.0f wad keys %.0f hot %.0f save %.0f finish %.0f\n", ms(t_cleanup, t_keys), ms(t_keys, t_hot),
-        ms(t_hot, t_save), ms(t_save, t_finish), ms(t_finish, t_end));
     // The game waited for the build, so the WADs it opened meanwhile warmed their shaders but not their pipelines (the WAD
     // thread warms those only from here on): made now, before the first frames draw with them.
     if (caps.path != ShaderPath::Objects) {

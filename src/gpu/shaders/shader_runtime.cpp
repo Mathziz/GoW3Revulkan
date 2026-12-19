@@ -722,14 +722,10 @@ void Renderer::Impl::LoadPipelineCache() {
 // and the driver's own header (else both go); the build stamp, the manifest's hash and its order (else only the manifest goes:
 // the blob is the driver's to judge, and the next check finds again what it holds).
 bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
-    using Clock = std::chrono::steady_clock;  // TEMP: the load's split (map, hash, driver)
-    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    const Clock::time_point t_open = Clock::now();
     const std::string name = path.filename().string();
     const PipelineFileHead now = PipelineHeadOf(pd, caps, blend_interlock);
     PipelineFileHead head{};
     std::vector<u64> keys;
-    Clock::time_point t_map, t_hash, t_create;
     {
         // Mapped only here: the driver does not read pInitialData after vkCreatePipelineCache returns, and on Windows a save's
         // ReplaceFile fails while a view of the file is open.
@@ -748,13 +744,10 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
         const std::span<const u8> blob(file.data + head.blob_offset, size_t(head.blob_size));
         Aot::cache_bytes_done.store(0, std::memory_order_relaxed);
         Aot::cache_bytes_total.store(head.blob_size, std::memory_order_relaxed);
-        t_map = Clock::now();
         if (PieceHash::Stable64(blob.data(), blob.size()) != head.blob_hash || !ValidateNativePipelineCacheData(blob))
             return Gow3::Log(std::format("Pipeline cache: {} is damaged, not loaded", name)), false;
         Aot::cache_bytes_done.store(head.blob_size, std::memory_order_relaxed);
-        t_hash = Clock::now();
         if (!CreatePipelineCache(blob)) return Gow3::Log(std::format("Pipeline cache: the driver refused {}", name)), false;
-        t_create = Clock::now();
         keys.resize(size_t(manifest_end - sizeof(head)) / sizeof(u64));
         if (!keys.empty()) std::memcpy(keys.data(), file.data + sizeof(head), keys.size() * sizeof(u64));
     }
@@ -771,7 +764,6 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
     pipeline_cache_bytes = size_t(head.blob_size);
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {}", head.blob_size / 1048576.0, name,
                           manifest_ok ? std::format("of {} graphics and {} compute pipelines", gfx.size(), cs.size()) : std::string("stale, checked again")));
-    Gow3::Log(std::format("TEMP pipeline cache load ms: map {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_map), ms(t_map, t_hash), ms(t_hash, t_create)));
     return true;
 }
 
@@ -783,9 +775,6 @@ bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) 
     };
     static_assert(sizeof(Header) == 40);
     constexpr u32 kMagic = 0x43503347, kFormat = 1;  // "G3PC"
-    using Clock = std::chrono::steady_clock;  // TEMP: the load's split (read, unpack, hash, driver)
-    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    const Clock::time_point t_open = Clock::now();
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const auto total = in.tellg();
@@ -820,16 +809,11 @@ bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) 
         Aot::cache_bytes_done.fetch_add(n, std::memory_order_relaxed);
     }
     if (frame_left != 0 || out.pos != raw.size()) return false;
-    const Clock::time_point t_unpack = Clock::now();
     if (PieceHash::Stable64(raw.data(), raw.size()) != hdr.raw_hash || !ValidateNativePipelineCacheData(raw)) return false;
-    const Clock::time_point t_hash = Clock::now();
     if (!CreatePipelineCache(raw)) return false;
-    const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed) from {}, to be rewritten as {}", raw.size() / 1048576.0,
                           hdr.packed_size / 1048576.0, path.filename().string(), PipelineFilePath(ShaderCache::Instance()).filename().string()));
-    Gow3::Log(std::format("TEMP pipeline cache load ms: read+unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_unpack),
-                          ms(t_unpack, t_hash), ms(t_hash, t_create)));
     return true;
 }
 
