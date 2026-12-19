@@ -966,7 +966,6 @@ struct Renderer::Impl {
     std::atomic<u32> pipeline_cache_dirty{0};  // pipelines compiled and manifest keys added or dropped since the last save
     std::mutex pipeline_cache_save_lock;
     size_t pipeline_cache_bytes = 0;  // the last save's (or load's) size, under pipeline_cache_save_lock
-    u64 pipeline_cache_hash = 0;      // Stable64 of the last save's (or load's) data, under pipeline_cache_save_lock
     // What the pipeline cache creates without compiling, saved with it in pipelines-*.g3p: graphics by canonical
     // GraphicsPipelineKey::Hash() (LTO-linked or monolithic, never fast-linked), compute by SPIR-V content. A key goes in once
     // its create returned, so a save that snapshots them before the driver's data never lists what the data lacks.

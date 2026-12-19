@@ -764,7 +764,6 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
         if (manifest_ok) manifest_gfx.insert(gfx.begin(), gfx.end()), manifest_cs.insert(cs.begin(), cs.end());
     }
     pipeline_cache_bytes = size_t(head.blob_size);
-    pipeline_cache_hash = head.blob_hash;
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {}", head.blob_size / 1048576.0, name,
                           manifest_ok ? std::format("of {} graphics and {} compute pipelines", gfx.size(), cs.size()) : std::string("stale, checked again")));
     Gow3::Log(std::format("TEMP pipeline cache load ms: map {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_map), ms(t_map, t_hash), ms(t_hash, t_create)));
@@ -822,7 +821,6 @@ bool Renderer::Impl::LoadLegacyPipelineCache(const std::filesystem::path& path) 
     if (!CreatePipelineCache(raw)) return false;
     const Clock::time_point t_create = Clock::now();
     pipeline_cache_bytes = raw.size();
-    pipeline_cache_hash = hdr.raw_hash;
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB ({:.1f} MB compressed) from {}, to be rewritten as {}", raw.size() / 1048576.0,
                           hdr.packed_size / 1048576.0, path.filename().string(), PipelineFilePath(ShaderCache::Instance()).filename().string()));
     Gow3::Log(std::format("TEMP pipeline cache load ms: read+unpack {:.0f} hash {:.0f} driver {:.0f}", ms(t_open, t_unpack),
@@ -886,7 +884,6 @@ void Renderer::Impl::SavePipelineCache() {
     std::filesystem::remove(LegacyPipelineCachePath(sc), ec);
     std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
     pipeline_cache_bytes = size;
-    pipeline_cache_hash = head.blob_hash;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,
                           path.filename().string(), head.gfx_manifest_count, head.cs_manifest_count));
