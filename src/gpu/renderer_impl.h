@@ -205,23 +205,33 @@ struct Renderer::Impl {
     }
     u32 DeviceType(u32 bits, VkDeviceSize size, bool texture = false);  // for `size` more bytes of device memory
     VkDeviceMemory Alloc(VkMemoryRequirements r, VkMemoryPropertyFlags want, bool address, bool texture = false, u32* type = nullptr);
-    // One-off command buffer, waited for.
-    template <class F> void Once(F&& f) {
+    // One-off command buffer, waited for. Not VK_SUCCESS: what it wrote is not to be read. Either way the command buffer and
+    // what it used are out of use on return: a lost device ends the wait (spec, Lost Device) and the session (TempLost), and
+    // another failed wait counts as the end of the work, as a failed fence wait does in Retire.
+    template <class F> [[nodiscard]] VkResult Once(F&& f) {
         std::scoped_lock res(res_lock);
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, cmd_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-        VkCommandBuffer c;
-        vkAllocateCommandBuffers(dev, &ai, &c);
+        VkCommandBuffer c = VK_NULL_HANDLE;
+        VkResult e = vkAllocateCommandBuffers(dev, &ai, &c);
+        if (e != VK_SUCCESS) return QueueError("one-off command buffer allocation", e), e;
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-        vkBeginCommandBuffer(c, &bi);
-        f(c);
-        vkEndCommandBuffer(c);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &c};
-        {
+        const char* step = "one-off command recording";
+        if ((e = vkBeginCommandBuffer(c, &bi)) == VK_SUCCESS) {
+            f(c);
+            e = vkEndCommandBuffer(c);
+        }
+        if (e == VK_SUCCESS) {
+            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &c};
             std::scoped_lock lock(*queue_lock);
-            vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-            vkQueueWaitIdle(queue);
+            step = "one-off submit";
+            e = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+            // Also after a failed submit: one that lost the device counts as made until a wait returns (Lost Device).
+            const VkResult waited = vkQueueWaitIdle(queue);
+            if (e == VK_SUCCESS && waited != VK_SUCCESS) e = waited, step = "one-off wait";
         }
         vkFreeCommandBuffers(dev, cmd_pool, 1, &c);
+        if (e != VK_SUCCESS) TempLost(step, e), QueueError(step, e);
+        return e;
     }
 
     PFN_vkCreateShadersEXT CreateShaders = nullptr;

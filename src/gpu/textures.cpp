@@ -1634,7 +1634,7 @@ bool Renderer::Impl::SetupTextures(std::string& error) {
     infos.push_back({sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, kSamplerBinding, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &infos.back()});
     vkUpdateDescriptorSets(dev, (u32)writes.size(), writes.data(), 0, nullptr);
-    Once([&](VkCommandBuffer c) {
+    const VkResult cleared = Once([&](VkCommandBuffer c) {
         VkClearColorValue white{};
         for (size_t i = 0; i < dummies.size(); ++i) {
             ToGeneral(c, dummies[i].img, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1644,6 +1644,7 @@ bool Renderer::Impl::SetupTextures(std::string& error) {
             vkCmdClearColorImage(c, dummies[i].img, VK_IMAGE_LAYOUT_GENERAL, &white, 1, &r);
         }
     });
+    if (cleared != VK_SUCCESS) return error = std::format("dummy texture clear failed ({})", (int)cleared), false;
     return true;
 }
 
@@ -3335,7 +3336,7 @@ std::vector<Image> Renderer::ReadTextures(bool traced) {
                 r.FreeBuffer(buf);
                 continue;
             }
-            r.Once([&](VkCommandBuffer c) {
+            const VkResult copied = r.Once([&](VkCommandBuffer c) {
                 r.ToGeneral(c, rgba.img, VK_IMAGE_ASPECT_COLOR_BIT);
                 const VkImageBlit b{{VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1}, {{0, 0, 0}, {(int)sw, (int)sh, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)w, (int)h, 1}}};
                 vkCmdBlitImage(c, g.t.img, VK_IMAGE_LAYOUT_GENERAL, rgba.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
@@ -3343,6 +3344,11 @@ std::vector<Image> Renderer::ReadTextures(bool traced) {
                 const VkBufferImageCopy bc{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {w, h, 1}};
                 vkCmdCopyImageToBuffer(c, rgba.img, VK_IMAGE_LAYOUT_GENERAL, buf.buf, 1, &bc);
             });
+            if (copied != VK_SUCCESS) {  // the queue or the device failed: nothing more is read
+                r.FreeImage(rgba);
+                r.FreeBuffer(buf);
+                return out;
+            }
             Image img{g.base, w, h, (u32)g.fmt, false, std::vector<u8>(buf.ptr, buf.ptr + (size_t)w * h * 4), m};
             for (size_t p = 3; !traced && p < img.rgba.size(); p += 4) img.rgba[p] = 255;  // alpha kept out of the picture
             out.push_back(std::move(img));
@@ -3386,7 +3392,7 @@ std::vector<Image> Renderer::ReadTargets() {
                 continue;
             }
         }
-        r.Once([&](VkCommandBuffer c) {
+        const VkResult copied = r.Once([&](VkCommandBuffer c) {
             VkImage src = t.t.img;
             if (single.img) {
                 r.ToGeneral(c, single.img, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -3399,6 +3405,10 @@ std::vector<Image> Renderer::ReadTargets() {
             vkCmdCopyImageToBuffer(c, src, VK_IMAGE_LAYOUT_GENERAL, buf.buf, 1, &bc);
         });
         if (single.img) r.FreeImage(single);
+        if (copied != VK_SUCCESS) {  // the queue or the device failed: nothing more is read
+            r.FreeBuffer(buf);
+            return out;
+        }
         Image img{t.base, t.w, t.h, (u32)t.fmt, t.depth, std::vector<u8>((size_t)t.w * t.h * 4)};
         if (!t.depth && t.fmt == VK_FORMAT_R32_SFLOAT) img.raw.assign(buf.ptr, buf.ptr + (size_t)t.w * t.h * 4);
         auto half = [](uint16_t h) {
