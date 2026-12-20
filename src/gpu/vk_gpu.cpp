@@ -274,20 +274,25 @@ bool Renderer::Impl::Setup(std::string& error) {
         vkGetPhysicalDeviceProperties(pd, &pp);
         tick_ms = pp.limits.timestampPeriod * 1e-6;
     }
+    // A failed create leaves its handle undefined, hence the resets to null. Every use of prof_pool is behind prof, every use
+    // of temp_qp checks the pool: both stop collecting without one; the occlusion queries have no path without theirs.
     if (prof) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * kProfQueries};
-        vkCreateQueryPool(dev, &qi, nullptr, &prof_pool);
+        if (const VkResult e = vkCreateQueryPool(dev, &qi, nullptr, &prof_pool); e != VK_SUCCESS)
+            prof_pool = VK_NULL_HANDLE, prof = 0, Gow3::Log(std::format("Renderer: GPU profiler query pool failed ({}); GPU timestamps off", (int)e));
     }
     GOW3_DIAG {  // per frame slot GPU timestamps of the copy engine, upload and render work
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 12};
-        vkCreateQueryPool(dev, &qi, nullptr, &temp_qp);
-        vkResetQueryPool(dev, temp_qp, 0, 12);
+        if (const VkResult e = vkCreateQueryPool(dev, &qi, nullptr, &temp_qp); e != VK_SUCCESS)
+            temp_qp = VK_NULL_HANDLE, Gow3::Log(std::format("Renderer: frame slot timestamp query pool failed ({}); those timestamps off", (int)e));
+        else vkResetQueryPool(dev, temp_qp, 0, 12);
         // Written by the render queue and the copy engine (TempProgress): concurrent sharing; zero until a queue gets there.
         temp_progress = MakeBuffer(kProgressBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, "progress", true);
         if (temp_progress.ptr) std::memset(temp_progress.ptr, 0, kProgressBytes);
     }
     const VkQueryPoolCreateInfo oqi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_OCCLUSION, 2 * kQueries};
-    vkCreateQueryPool(dev, &oqi, nullptr, &query_pool);
+    if (const VkResult e = vkCreateQueryPool(dev, &oqi, nullptr, &query_pool); e != VK_SUCCESS)
+        return query_pool = VK_NULL_HANDLE, error = std::format("occlusion query pool failed ({})", (int)e), false;
     cond = MakeBuffer(2 * kQueries * 4, VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, "cond");
     if (!cond.buf) return error = "occlusion query buffer allocation failed", false;
 

@@ -1228,7 +1228,7 @@ struct Renderer::Impl {
     // TEMP perf: GPU timestamps (GOW3_GPU_PROF=1: copy, render and each rendering pass; 2: also each draw), read when the
     // frame retires. Queries per frame: copy start, copy end, frame end, then begin/end pairs.
     static constexpr u32 kProfQueries = 16384;
-    const int prof = [] {
+    int prof = [] {  // 0 again when Setup cannot create prof_pool
         const char* e = DebugOption("GOW3_GPU_PROF");
         if (e) return std::atoi(e);
         return DebugLevel() >= 2 ? 1 : 0;
