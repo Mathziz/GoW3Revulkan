@@ -1232,8 +1232,6 @@ const std::unique_ptr<std::atomic<u8>[]> state(new std::atomic<u8>[kPages]{});
 // Host readability per page (one bit each) as VirtualQuery reported it, dropped on every guest mapping change:
 // VirtualQuery walks the page tables to the end of the region, tens of microseconds to milliseconds on the large views.
 const std::unique_ptr<std::atomic<u64>[]> known(new std::atomic<u64>[kPages / 64]{}), readable(new std::atomic<u64>[kPages / 64]{});
-// Pages Release opened (one bit each, never cleared): a write that faulted just before is run again (OnFault).
-const std::unique_ptr<std::atomic<u64>[]> released(new std::atomic<u64>[kPages / 64]{});
 #ifdef _WIN32
 std::mutex dirty_lock;
 std::vector<u64> dirty; // pages reopened by CPU writes since the last frame
@@ -1387,9 +1385,7 @@ bool OnFault(void* context, void* address) {
     // Another thread won the reopen and may not have changed the protection yet: run the access again, which faults again only
     // while it is still protected. VirtualQuery here walks the page tables of a view of gigabytes: milliseconds per fault.
     const Kind k = KindOf(page);
-    // Released by the renderer while this write faulted: opened, then forgotten (Unknown).
-    const bool opened = k == Unknown && (released[page / 64].load(std::memory_order_acquire) >> (page % 64) & 1);
-    if ((k == Dirty || k == Dynamic || k == Clean || opened) && (lost = page == lost_page ? lost + 1 : 1, lost_page = page, lost <= 16)) {
+    if ((k == Dirty || k == Dynamic || k == Clean) && (lost = page == lost_page ? lost + 1 : 1, lost_page = page, lost <= 16)) {
         if (lost > 2) {
 #ifdef _WIN32
             SwitchToThread();
@@ -1401,11 +1397,11 @@ bool OnFault(void* context, void* address) {
     }
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION m;
-    if ((k == Dirty || k == Dynamic || k == Clean || opened) && VirtualQuery(reinterpret_cast<void*>(page * kPage), &m, sizeof(m)) &&
-        (Writable(m.Protect) || (!opened && (m.Protect == PAGE_READONLY || m.Protect == PAGE_EXECUTE_READ))))
+    if ((k == Dirty || k == Dynamic || k == Clean) && VirtualQuery(reinterpret_cast<void*>(page * kPage), &m, sizeof(m)) &&
+        (Writable(m.Protect) || m.Protect == PAGE_READONLY || m.Protect == PAGE_EXECUTE_READ))
         return resume;
 #else
-    if ((k == Dirty || k == Dynamic || k == Clean || opened) && lost <= 1024) {
+    if ((k == Dirty || k == Dynamic || k == Clean) && lost <= 1024) {
         const timespec ts{0, 10'000};
         nanosleep(&ts, nullptr);
         return resume;
@@ -1589,33 +1585,6 @@ bool Track(Gpu::Renderer& renderer, u64 lo, u64 hi) {
         a = end;
     }
     return staged;
-}
-
-// The renderer's mirror gives the memory behind [lo, hi) back (Renderer::Impl::Reclaim): false, nothing changed, when a page
-// in it is offered every frame or waits for its copy (dirty, dynamic, region). Otherwise every page is forgotten: a
-// protected one is opened first (a write no longer faults, and none is missed: the page is read in full again), and each is
-// tracked again, its bytes staged, at the next draw that reads it.
-bool Release(u64 lo, u64 hi) {
-    const u64 first = lo / kPage, end = std::min((hi + kPage - 1) / kPage, kPages);
-    for (u64 p = first; p < end; ++p)
-        if (const Kind k = KindOf(p); k == Dirty || k == Dynamic || k == Region) return false;
-    for (u64 p = first; p < end;) {
-        u8 v = state[p].load(std::memory_order_acquire);
-        if ((v & 7) != Clean) {
-            if ((v & 7) == Fixed) state[p].compare_exchange_strong(v, Unknown);
-            ++p;
-            continue;
-        }
-        u64 q = p + 1;  // the run of protected pages alike: one protection change
-        while (q < end && (state[q].load(std::memory_order_acquire) & (7 | kExec)) == (v & (7 | kExec))) ++q;
-        Mark(released.get(), p, q, true);
-        ProtectRange(p, q, v & kExec ? ExecuteReadWrite : ReadWrite);
-        for (u64 i = p; i < q; ++i)  // a fault in between reopened it (Dirty): it stays queued
-            if (u8 c = state[i].load(std::memory_order_acquire); (c & 7) == Clean) state[i].compare_exchange_strong(c, Unknown);
-        p = q;
-    }
-    std::erase_if(closed, [&](u64 page) { return page >= first && page < end; });
-    return true;
 }
 
 // The renderer's mirror may drop the memory behind [lo, hi) (Renderer::Impl::Reclaim) while the tracking stays: no page in

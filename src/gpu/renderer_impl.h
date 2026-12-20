@@ -449,7 +449,7 @@ struct Renderer::Impl {
     // mirror only grew, past 1 GB after a few areas on a 2 GB card, and over the driver's budget the GPU stopped for good.
     // When video memory nears its budget, Reclaim (frame start) empties whole chunks whose pages no draw read or wrote for a
     // while and gives them back to the driver, and unbinds single idle pages only for the slots the last frame's binds lacked.
-    // GuestMemory forgets those pages (GuestMemory::Release): the next draw that reads one tracks and stages it again.
+    // The next draw that reads a dropped page stages it again in full (BindPages), and GuestMemory::Restage offers it again.
     std::unique_ptr<std::atomic<u32>[]> page_used;  // frame each mirror page was last read (Track) or bound or written (BindPages)
     std::vector<u32> page_slot;                     // mirror page -> its chunk << 16 | page in the chunk (where bound)
     std::vector<u64> pinned;                        // bitmap: pages the GPU writes (their bytes are only in the mirror): kept
