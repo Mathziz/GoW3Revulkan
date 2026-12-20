@@ -424,10 +424,13 @@ bool CreateSwapchain() {
     Check(vkCreateSwapchainKHR(device, &info, nullptr, &created), "Create swapchain");
     if (swapchain) vkDestroySwapchainKHR(device, swapchain, nullptr);
     swapchain = created;
+    // A swapchain keeps the image count it was created with, so the list needs no retry.
     u32 count{};
-    vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
+    Check(vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr), "Count swapchain images");
+    if (!count) throw std::runtime_error("The swapchain has no images");
     images.resize(count);
-    vkGetSwapchainImagesKHR(device, swapchain, &count, images.data());
+    Check(vkGetSwapchainImagesKHR(device, swapchain, &count, images.data()), "List swapchain images");
+    images.resize(count);
     for (auto image : images) {
         const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format.format,
@@ -936,10 +939,17 @@ void Initialize(SDL_Window* sdl_window, const Config& config) {
     reflex_requested = config.nvidia_reflex;
     if (reflex_requested && !vk.reflex) Log("NVIDIA Reflex unavailable; using normal presentation pacing");
     timing.store(new PresentationTiming(device, window, FramePeriodNs(config.fps), vk.present_wait, vk.reflex && reflex_requested), std::memory_order_release);
-    u32 format_count{};
-    vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physical, vk.surface, &format_count, nullptr);
-    std::vector<VkSurfaceFormatKHR> formats(format_count);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physical, vk.surface, &format_count, formats.data());
+    std::vector<VkSurfaceFormatKHR> formats;
+    VkResult listed{};
+    do {
+        u32 format_count{};
+        Check(vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physical, vk.surface, &format_count, nullptr), "Count surface formats");
+        formats.resize(format_count);
+        if (!format_count) break;
+        listed = vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physical, vk.surface, &format_count, formats.data());
+        Check(listed, "List surface formats");
+        formats.resize(format_count);
+    } while (listed == VK_INCOMPLETE);
     if (formats.empty()) throw std::runtime_error("The window surface has no formats");
     const auto preferred = std::ranges::find_if(formats, [](const auto& f) { return f.format == VK_FORMAT_B8G8R8A8_UNORM; });
     format = preferred != formats.end() ? *preferred : formats[0];
