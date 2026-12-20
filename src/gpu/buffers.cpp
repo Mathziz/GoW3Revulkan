@@ -471,7 +471,7 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Sp
                 page_used[i].store(frame, std::memory_order_relaxed);
                 if (access != BindAccess::ReadOnly && !(pinned[i / 64] & bit)) {  // kept from Reclaim for good
                     pinned[i / 64] |= bit, ++pinned_by[u8(access)];
-                    if (word & bit) ++chunk_pinned[page_slot[i] >> 16];
+                    if (word & bit) ++chunk_pinned[u32(page_slot[i] >> 16)];
                 }
             }
             if (word & bit) continue;
@@ -506,7 +506,7 @@ bool Renderer::Impl::BindPages(u64 lo, u64 hi, BindAccess access, std::vector<Sp
             std::atomic_ref(word).fetch_or(bit, std::memory_order_relaxed);  // Track reads it without bind_lock
             ++chunk_live[chunk];
             if (page_used) {
-                page_slot[i] = chunk << 16 | u32(offset / page);
+                page_slot[i] = u64(chunk) << 16 | offset / page;
                 if (pinned[i / 64] & bit) ++chunk_pinned[chunk];  // pinned by a WritePin call whose bind was refused
             }
             if (TakeDropped(i)) restage.push_back(i);
@@ -610,7 +610,7 @@ void Renderer::Impl::Reclaim() {
         for (u64 w = 0; w < words; ++w)
             for (u64 bits = bound[w] & ~pinned[w]; bits; bits &= bits - 1) {
                 const u64 i = w * 64 + std::countr_zero(bits);
-                const u32 c = page_slot[i] >> 16, cls = chunk_class[c];
+                const u32 c = u32(page_slot[i] >> 16), cls = chunk_class[c];
                 const bool stray = cls == 1 && !(tex_pages[w].load(std::memory_order_relaxed) >> i % 64 & 1);
                 if (frame - page_used[i].load(std::memory_order_relaxed) >= (sparse[c] || stray ? 4u : idle[cls])) f(i, c);
             }
@@ -632,7 +632,8 @@ void Renderer::Impl::Reclaim() {
     freed.clear();
     const auto drop = [&](u64 i) {
         const u64 p = i * page, bit = 1ull << i % 64;
-        const u32 slot = page_slot[i], c = slot >> 16, cls = chunk_class[c];
+        const u64 slot = page_slot[i];
+        const u32 c = u32(slot >> 16), cls = chunk_class[c];
         for (u64 a = p; a < p + page && a >> 12 < kPieces; a += 0x1000) written[a >> 12] = 0;  // staged again in full
         unbinds[p] = pending_binds.size();
         pending_binds.push_back({p, page, backstop, backstop ? p % backstop_size : 0, 0});  // the backstop, or none (residency)
@@ -712,7 +713,8 @@ void Renderer::Impl::Reclaim() {
         for (u64 w = 0; w < words; ++w)
             for (u64 bits = bound[w]; bits; bits &= bits - 1) {
                 const u64 i = w * 64 + std::countr_zero(bits);
-                const u32 slot = page_slot[i], c = slot >> 16, last = pin_group_first[c + 1] - pin_group_first[c] - 1;
+                const u64 slot = page_slot[i];
+                const u32 c = u32(slot >> 16), last = pin_group_first[c + 1] - pin_group_first[c] - 1;
                 pin_group_state[pin_group_first[c] + std::min(u32(u64(slot & 0xFFFF) * page / kGroup), last)] |= u8(pinned[w] >> (i % 64) & 1 ? 3 : 1);
             }
         u32 free_groups = 0, holding = 0;

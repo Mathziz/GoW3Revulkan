@@ -451,7 +451,7 @@ struct Renderer::Impl {
     // while and gives them back to the driver, and unbinds single idle pages only for the slots the last frame's binds lacked.
     // The next draw that reads a dropped page stages it again in full (BindPages), and GuestMemory::Restage offers it again.
     std::unique_ptr<std::atomic<u32>[]> page_used;  // frame each mirror page was last read (Track) or bound or written (BindPages)
-    std::vector<u32> page_slot;                     // mirror page -> its chunk << 16 | page in the chunk (where bound)
+    std::vector<u64> page_slot;                     // mirror page -> its chunk << 16 | page in the chunk (where bound); u64: chunk indices are never reused
     std::vector<u64> pinned;                        // bitmap: pages the GPU writes (their bytes are only in the mirror): kept
     std::vector<u32> chunk_live;                    // bound pages per chunk
     std::vector<u32> chunk_pinned;                  // of those, pinned: a chunk with one never empties
