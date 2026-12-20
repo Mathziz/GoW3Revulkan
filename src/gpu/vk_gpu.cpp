@@ -298,7 +298,7 @@ bool Renderer::Impl::Setup(std::string& error) {
 
     if (!SetupMirror(error)) return false;
     if (!SetupTables()) return error = "draw table buffer allocation failed", false;
-    if (!SetupTextures()) return error = "dummy texture allocation failed", false;
+    if (!SetupTextures(error)) return false;
     VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, sizeof(Push)};
     const VkDescriptorSetLayout layouts[2]{set_layout, table_layout};
     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 2, layouts, 1, &pcr};

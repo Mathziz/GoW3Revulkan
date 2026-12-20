@@ -1553,7 +1553,8 @@ void main() {
 
 // Detiler (tiling.comp, embedded above): descriptor layout and pipeline layout; the bindless set the programs sample
 // textures, samplers and storage images through; its sampler and the 1x1 dummy images in every slot 0.
-bool Renderer::Impl::SetupTextures() {
+// A failed create leaves its handle undefined: it goes back to null, so DestroyTextures destroys only what was made.
+bool Renderer::Impl::SetupTextures(std::string& error) {
     // Detiler (tiling.comp, embedded in textures.cpp): bindings 0 tiled (mirror), 1 linear (scratch), 2 TilingInfo, 3 source_image, 4 dest_image; TilingRegion.
     tiling_src = TilingSource();
     const VkDescriptorSetLayoutBinding tb[]{{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
@@ -1563,10 +1564,12 @@ bool Renderer::Impl::SetupTextures() {
                                             {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
     VkDescriptorSetLayoutCreateInfo tci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
                                         VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 5, tb};
-    vkCreateDescriptorSetLayout(dev, &tci, nullptr, &tiling_set);
+    if (const VkResult e = vkCreateDescriptorSetLayout(dev, &tci, nullptr, &tiling_set); e != VK_SUCCESS)
+        return tiling_set = VK_NULL_HANDLE, error = std::format("detiler descriptor set layout failed ({})", (int)e), false;
     VkPushConstantRange tpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 20};
     VkPipelineLayoutCreateInfo tpl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &tiling_set, 1, &tpc};
-    vkCreatePipelineLayout(dev, &tpl, nullptr, &tiling_layout);
+    if (const VkResult e = vkCreatePipelineLayout(dev, &tpl, nullptr, &tiling_layout); e != VK_SUCCESS)
+        return tiling_layout = VK_NULL_HANDLE, error = std::format("detiler pipeline layout failed ({})", (int)e), false;
     std::fill(std::begin(next_element), std::end(next_element), 1u);
     // Bindless set: sampled images by (kind, class), samplers, storage images by (kind, class).
     std::vector<VkDescriptorSetLayoutBinding> b;
@@ -1578,20 +1581,24 @@ bool Renderer::Impl::SetupTextures() {
     VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, (u32)bf.size(), bf.data()};
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bfi, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
                                        (u32)b.size(), b.data()};
-    const VkResult temp_layout = vkCreateDescriptorSetLayout(dev, &lci, nullptr, &set_layout);
+    VkDescriptorSetLayoutSupport sup{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};  // TEMP diagnostics
+    vkGetDescriptorSetLayoutSupport(dev, &lci, &sup);
+    if (!sup.supported) Report("Bindless set: not supported by the device");
+    if (const VkResult e = vkCreateDescriptorSetLayout(dev, &lci, nullptr, &set_layout); e != VK_SUCCESS)
+        return set_layout = VK_NULL_HANDLE, error = std::format("bindless descriptor set layout failed ({}, supported by the device {})", (int)e, sup.supported), false;
     VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 18 * kTextures}, {VK_DESCRIPTOR_TYPE_SAMPLER, kSamplers},
                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 9 * kStorage}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, 1, 3, sizes};
-    const VkResult temp_pool = vkCreateDescriptorPool(dev, &dpci, nullptr, &pool);
+    if (const VkResult e = vkCreateDescriptorPool(dev, &dpci, nullptr, &pool); e != VK_SUCCESS)
+        return pool = VK_NULL_HANDLE, error = std::format("bindless descriptor pool failed ({})", (int)e), false;
     VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool, 1, &set_layout};
-    const VkResult temp_set = vkAllocateDescriptorSets(dev, &dsai, &set);
-    VkDescriptorSetLayoutSupport sup{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};  // TEMP diagnostics
-    vkGetDescriptorSetLayoutSupport(dev, &lci, &sup);
-    if (temp_layout || temp_pool || temp_set || !sup.supported)
-        Report(std::format("Bindless set: layout {} pool {} set {} (VkResult), supported by the device {}", (int)temp_layout, (int)temp_pool, (int)temp_set, sup.supported));
+    // vkAllocateDescriptorSets nulls the handle itself when it fails.
+    if (const VkResult e = vkAllocateDescriptorSets(dev, &dsai, &set); e != VK_SUCCESS)
+        return error = std::format("bindless descriptor set failed ({})", (int)e), false;
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR, sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, sci.maxLod = VK_LOD_CLAMP_NONE;
-    vkCreateSampler(dev, &sci, nullptr, &sampler);
+    if (const VkResult e = vkCreateSampler(dev, &sci, nullptr, &sampler); e != VK_SUCCESS)
+        return sampler = VK_NULL_HANDLE, error = std::format("bindless sampler failed ({})", (int)e), false;
 
     // Slot 0 of every binding: a 1x1 white image (phase 3 has no guest textures yet).
     static constexpr VkFormat cls_fmt[]{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT};
@@ -1616,7 +1623,7 @@ bool Renderer::Impl::SetupTextures() {
             auto t = MakeImage(kinds[k].type, kinds[k].view, cls_fmt[c], 1, 1, 1, kinds[k].layers, kinds[k].samples,
                                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0),
                                VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, true);
-            if (!t.img) return false;
+            if (!t.img) return error = "dummy texture allocation failed", false;
             dummies.push_back(t);
             infos.push_back({VK_NULL_HANDLE, t.view, VK_IMAGE_LAYOUT_GENERAL});
             writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, k * 3 + c, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &infos.back()});

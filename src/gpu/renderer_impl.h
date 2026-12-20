@@ -621,7 +621,7 @@ struct Renderer::Impl {
     // Debug: image memory by place (0 VRAM, 1 system memory: textures spilled under VRAM pressure), blocks' allocations
     // included, and the bytes allocated and freed in each so far: the in- and outflow the TEMP report shows each second.
     std::atomic<u64> image_bytes[2]{}, image_made[2]{}, image_freed[2]{};
-    bool SetupTextures();
+    bool SetupTextures(std::string& error);
     void DestroyTextures();
     Tex MakeImage(VkImageType type, VkImageViewType vtype, VkFormat fmt, u32 w, u32 h, u32 depth, u32 layers, VkSampleCountFlagBits samples,
                   VkImageUsageFlags usage, VkImageAspectFlags aspect, u32 levels = 1, VkImageCreateFlags flags = 0, bool lasting = false);
