@@ -227,7 +227,8 @@ struct Renderer::Impl {
             e = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
             // Also after a failed submit: one that lost the device counts as made until a wait returns (Lost Device).
             const VkResult waited = vkQueueWaitIdle(queue);
-            if (e == VK_SUCCESS && waited != VK_SUCCESS) e = waited, step = "one-off wait";
+            // A lost device is what the caller must see, also over an earlier failure (out of memory on the submit).
+            if (waited != VK_SUCCESS && (e == VK_SUCCESS || waited == VK_ERROR_DEVICE_LOST)) e = waited, step = "one-off wait";
         }
         vkFreeCommandBuffers(dev, cmd_pool, 1, &c);
         if (e != VK_SUCCESS) TempLost(step, e), QueueError(step, e);
