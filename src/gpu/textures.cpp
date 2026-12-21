@@ -1811,7 +1811,8 @@ VkImageView Renderer::Impl::View(VkImage img, VkImageViewType vtype, VkFormat fm
     const bool narrow = usage & VK_IMAGE_USAGE_STORAGE_BIT && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, narrow ? &ui : nullptr, 0, img, vtype, fmt, map, range};
     VkImageView v = VK_NULL_HANDLE;
-    vkCreateImageView(dev, &vi, nullptr, &v);
+    if (const VkResult e = vkCreateImageView(dev, &vi, nullptr, &v); e != VK_SUCCESS)  // the handle is undefined then
+        return Report(std::format("vkCreateImageView {}", (int)e)), VK_NULL_HANDLE;
     return v;
 }
 
