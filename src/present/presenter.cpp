@@ -545,10 +545,10 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     }
     const auto t_acquired = std::chrono::steady_clock::now();
     Check(vkResetFences(device, 1, &frame.fence), "Reset presentation slot");
-    vkResetCommandBuffer(frame.cmd, 0);
+    Check(vkResetCommandBuffer(frame.cmd, 0), "Reset presentation command buffer");
     const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(frame.cmd, &begin);
+    Check(vkBeginCommandBuffer(frame.cmd, &begin), "Begin presentation command buffer");
     VkRect2D area{};
     VkExtent2D input{};
     const bool shown = Show(frame, area, input, address, bgra);
@@ -627,7 +627,7 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     const VkDependencyInfo after{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &present_barrier};
     vkCmdPipelineBarrier2(frame.cmd, &after);
-    vkEndCommandBuffer(frame.cmd);
+    Check(vkEndCommandBuffer(frame.cmd), "End presentation command buffer");
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const VkSubmitInfo submit{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1,
         .pWaitSemaphores = &frame.acquired, .pWaitDstStageMask = &wait_stage, .commandBufferCount = 1,
