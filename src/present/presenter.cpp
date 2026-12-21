@@ -9,6 +9,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstdlib>
+#include <format>
 #include <string_view>
 #include <mutex>
 #include <span>
@@ -16,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include "orbis/common/thread.h"
+#include "debug/debug.h"
 #include "ui/imgui_core.h"
 #include "gpu/gpu_thread.h"
 #include "gpu/vk_gpu.h"
@@ -34,7 +36,7 @@ using Vulkan::Check;
 struct Scaled { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; VkExtent2D size{}; VkFormat format{}; bool in_general{}; };
 struct Buffer { VkBuffer buffer{}; VkDeviceMemory memory{}; VkDeviceSize size{}; };
 struct CmaaState { Scaled edges, heads, output; std::array<Buffer, 5> buffers; };
-struct Frame { VkCommandBuffer cmd; VkFence fence; VkSemaphore acquired; VkImageView game{}, linear{}; VkImage game_image{}; VkFormat game_format{}; std::vector<Scaled> scaled; CmaaState cmaa; Scaled fxaa, rcas; bool probed{}; };
+struct Frame { VkCommandBuffer cmd; VkFence fence; VkSemaphore acquired; VkImageView game{}, linear{}; VkImage game_image{}; VkFormat game_format{}; std::vector<Scaled> scaled; CmaaState cmaa; Scaled fxaa, rcas; bool probed{}, stamped{}; };
 SDL_Window* window;
 VkDevice device;
 VkQueue queue;
@@ -90,6 +92,12 @@ VkPipelineLayout pipeline_layout;
 VkPipeline pipeline;
 VkPipeline probe_pipeline;
 VkQueryPool probe_queries;
+// Debug runs: GPU timestamps around the presenter's passes (the renderer's GPU_PROF and TEMP GPU render times end before
+// them), per frame slot: start, after the anti-aliasing, after the upscale, after RCAS, after the presentation pass.
+enum PresentStamp : u32 { kStampStart, kStampAa, kStampScale, kStampRcas, kStampDraw, kPresentStamps };
+VkQueryPool present_queries;
+double present_tick_ms;
+struct PresentTimes { double aa, scale, rcas, draw; u32 frames; std::chrono::steady_clock::time_point since; } present_times;
 VkDescriptorSetLayout easu_set;
 VkPipelineLayout easu_layout;
 VkPipeline easu_pipeline;
@@ -512,6 +520,28 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     frame_index = (slot + 1) % presentation_slots;
     const auto t_start = std::chrono::steady_clock::now();  // frame recorder: the fence and acquire waits, then the present
     Check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX), "Wait for presentation slot");
+    if (frame.stamped) {
+        std::array<u64, kPresentStamps> ts{};
+        if (vkGetQueryPoolResults(device, present_queries, slot * kPresentStamps, kPresentStamps, sizeof(ts), ts.data(), sizeof(u64),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            auto& p = present_times;
+            p.aa += double(ts[kStampAa] - ts[kStampStart]) * present_tick_ms;
+            p.scale += double(ts[kStampScale] - ts[kStampAa]) * present_tick_ms;
+            p.rcas += double(ts[kStampRcas] - ts[kStampScale]) * present_tick_ms;
+            p.draw += double(ts[kStampDraw] - ts[kStampRcas]) * present_tick_ms;
+            ++p.frames;
+        }
+        frame.stamped = false;
+        if (const auto now = std::chrono::steady_clock::now(); now - present_times.since >= std::chrono::seconds(1)) {
+            auto& p = present_times;
+            if (p.frames) {
+                const double n = p.frames;
+                Log(std::format("TEMP present GPU ms/frame: aa {:.2f} scale {:.2f} rcas {:.2f} draw {:.2f} total {:.2f} ({} frames)", p.aa / n,
+                                p.scale / n, p.rcas / n, p.draw / n, (p.aa + p.scale + p.rcas + p.draw) / n, p.frames));
+            }
+            p = {.since = now};
+        }
+    }
     if (frame.probed) {
         u64 samples{};
         if (vkGetQueryPoolResults(device, probe_queries, slot, 1, sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && samples)
@@ -549,6 +579,11 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     Check(vkBeginCommandBuffer(frame.cmd, &begin), "Begin presentation command buffer");
+    const auto stamp = [&](PresentStamp k) {
+        if (present_queries) vkCmdWriteTimestamp2(frame.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, present_queries, slot * kPresentStamps + k);
+    };
+    if (present_queries) vkCmdResetQueryPool(frame.cmd, present_queries, slot * kPresentStamps, kPresentStamps);
+    stamp(kStampStart);
     VkRect2D area{};
     VkExtent2D input{};
     const bool shown = Show(frame, area, input, address, bgra);
@@ -578,6 +613,7 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         Gpu::Surface z{};  // no depth of that frame (menus, videos): shown as it is
         if (GpuThread::DisplayDepth(address, z) && z.view && z.w == input.width && z.h == input.height) source = ApplyFxaa(frame, input, z.view);
     }
+    stamp(kStampAa);
     if (shown && scaling == ScalingFilter::Fsr1 && area.extent.width >= input.width && area.extent.height >= input.height &&
         (area.extent.width > input.width || area.extent.height > input.height)) {
         source = Upscale(frame, source, input, area.extent);
@@ -586,8 +622,10 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         for (auto& s : frame.scaled) FreeScaled(s);
         frame.scaled.clear();
     }
+    stamp(kStampScale);
     if (const u32 percent = rcas_sharpness.load(std::memory_order_relaxed); !percent) FreeScaled(frame.rcas);
     else if (shown) source = ApplyRcas(frame, source, input, percent);
+    stamp(kStampRcas);
     // The bars are cleared; a buffer that fills the window overwrites every pixel.
     const bool covers = shown && area.extent.width == extent.width && area.extent.height == extent.height;
     const VkRenderingAttachmentInfo color{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = views[index],
@@ -621,6 +659,8 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         ImGui::Core::Render(frame.cmd, queue);
     }
     vkCmdEndRendering(frame.cmd);
+    stamp(kStampDraw);
+    frame.stamped = present_queries != VK_NULL_HANDLE;
     const VkImageMemoryBarrier2 present_barrier{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, .image = images[index],
@@ -998,6 +1038,24 @@ void Initialize(SDL_Window* sdl_window, const Config& config) {
         Check(vkCreateFence(device, &fence, nullptr, &frame.fence), "Create fence");
         const VkSemaphoreCreateInfo semaphore{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         Check(vkCreateSemaphore(device, &semaphore, nullptr, &frame.acquired), "Create semaphore");
+    }
+    GOW3_DIAG {
+        u32 families = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(vk.physical, &families, nullptr);
+        std::vector<VkQueueFamilyProperties> family(families);
+        vkGetPhysicalDeviceQueueFamilyProperties(vk.physical, &families, family.data());
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(vk.physical, &props);
+        if (vk.family < families && family[vk.family].timestampValidBits) {
+            const VkQueryPoolCreateInfo stamps{.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                                               .queryCount = u32(frames.size()) * kPresentStamps};
+            if (const VkResult made = vkCreateQueryPool(device, &stamps, nullptr, &present_queries); made != VK_SUCCESS)
+                present_queries = VK_NULL_HANDLE, Log(std::format("Presentation: GPU timestamp query pool failed ({}); presenter timings off", int(made)));
+            present_tick_ms = double(props.limits.timestampPeriod) * 1e-6;
+            present_times.since = std::chrono::steady_clock::now();
+        } else {
+            Log("Presentation: the queue has no GPU timestamps; presenter timings off");
+        }
     }
 
     ImGui_ImplVulkan_InitInfo info{};
