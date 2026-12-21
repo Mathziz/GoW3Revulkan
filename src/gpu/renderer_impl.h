@@ -1240,11 +1240,12 @@ struct Renderer::Impl {
     static constexpr u32 kProfQueries = 16384;
     int prof = [] {  // 0 again when Setup cannot create prof_pool
         const char* e = DebugOption("GOW3_GPU_PROF");
-        if (e) return std::atoi(e);
+        if (e) return std::max(0, std::atoi(e));
         return DebugLevel() >= 2 ? 1 : 0;
     }();
     VkQueryPool prof_pool = VK_NULL_HANDLE;
-    u32 prof_base = 0, prof_n = 0;
+    u32 prof_base = 0, prof_n = 0, prof_retired = 0;
+    bool prof_read_failed = false;
     static inline thread_local u32 prof_pass = ~0u;  // pair of the open rendering pass
     static inline thread_local u64 prof_draws = 0;
     std::vector<std::string> prof_label;

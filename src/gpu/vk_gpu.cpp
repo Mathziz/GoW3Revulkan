@@ -1630,13 +1630,17 @@ void Renderer::Impl::Retire() {
     if (prof) {
         std::vector<u64>& ts = prof_ts;
         ts.resize(3 + flight.prof_n);
-        vkGetQueryPoolResults(dev, prof_pool, flight.prof_base, (u32)ts.size(), ts.size() * 8, ts.data(), 8, VK_QUERY_RESULT_64_BIT);
-        std::fprintf(stderr, "PROF gpu copy %.3f ms render %.3f ms frame %llu\n", (ts[1] - ts[0]) * tick_ms, (ts[2] - ts[1]) * tick_ms,
-                     static_cast<unsigned long long>(flight.frame));
-        static u32 retired = 0;
-        if (++retired % 20 == 0)
-            for (u32 i = 0; i < flight.prof_n; i += 2)
-                std::fprintf(stderr, "PROF %.4f ms %s\n", (ts[4 + i] - ts[3 + i]) * tick_ms, flight.prof_label[i / 2].c_str());
+        // Not VK_SUCCESS (a pair whose end was never written is VK_NOT_READY): the timestamps are not to be printed.
+        if (const VkResult e = vkGetQueryPoolResults(dev, prof_pool, flight.prof_base, (u32)ts.size(), ts.size() * 8, ts.data(), 8, VK_QUERY_RESULT_64_BIT);
+            e != VK_SUCCESS) {
+            if (!std::exchange(prof_read_failed, true)) Gow3::Log(std::format("Renderer: GPU timestamp readback failed ({}); frame {}", (int)e, flight.frame));
+        } else {
+            std::fprintf(stderr, "PROF gpu copy %.3f ms render %.3f ms frame %llu\n", (ts[1] - ts[0]) * tick_ms, (ts[2] - ts[1]) * tick_ms,
+                         static_cast<unsigned long long>(flight.frame));
+            if (++prof_retired % 20 == 0)
+                for (u32 i = 0; i + 1 < flight.prof_n; i += 2)
+                    std::fprintf(stderr, "PROF %.4f ms %s\n", (ts[4 + i] - ts[3 + i]) * tick_ms, flight.prof_label[i / 2].c_str());
+        }
     }
 }
 
