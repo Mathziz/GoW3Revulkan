@@ -223,17 +223,33 @@ bool Renderer::Impl::Setup(std::string& error) {
     ClearState();
     const auto fp = QueueFamilies(pd);
     copy_family = CopyFamily(fp);  // CreateDevice asks for the copy engine's queues
+    // A failed create leaves its handle undefined: it goes back to null (teardown destroys what is not null), and Setup ends
+    // with the call and its VkResult.
+    const auto made = [&](VkResult e, const char* what, auto* handle) {
+        if (e == VK_SUCCESS) return true;
+        *handle = VK_NULL_HANDLE, error = std::format("{} failed ({})", what, (int)e);
+        return false;
+    };
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
-    vkCreateCommandPool(dev, &pci, nullptr, &cmd_pool);
-    if (copy_family != ~0u) pci.queueFamilyIndex = copy_family, vkCreateCommandPool(dev, &pci, nullptr, &copy_pool), pci.queueFamilyIndex = family;
+    if (!made(vkCreateCommandPool(dev, &pci, nullptr, &cmd_pool), "command pool", &cmd_pool)) return false;
+    if (copy_family != ~0u) {
+        pci.queueFamilyIndex = copy_family;
+        const VkResult pool = vkCreateCommandPool(dev, &pci, nullptr, &copy_pool);
+        pci.queueFamilyIndex = family;
+        if (!made(pool, "copy command pool", &copy_pool)) return false;
+    }
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, cmd_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    for (VkCommandBuffer* c : {&primary, &copy_cmd, &flight.primary, &flight.copy_cmd}) vkAllocateCommandBuffers(dev, &cai, c);
+    for (VkCommandBuffer* c : {&primary, &copy_cmd, &flight.primary, &flight.copy_cmd})
+        if (!made(vkAllocateCommandBuffers(dev, &cai, c), "command buffer allocation", c)) return false;
     if (copy_pool) cai.commandPool = copy_pool;
-    for (VkCommandBuffer* c : {&xfer_cmd, &flight.xfer_cmd, &send_cmd, &flight.send_cmd, &rb_cmd, &flight.rb_cmd}) vkAllocateCommandBuffers(dev, &cai, c);
-    vkCreateFence(dev, &fci, nullptr, &fence), vkCreateFence(dev, &fci, nullptr, &flight.fence);
+    for (VkCommandBuffer* c : {&xfer_cmd, &flight.xfer_cmd, &send_cmd, &flight.send_cmd, &rb_cmd, &flight.rb_cmd})
+        if (!made(vkAllocateCommandBuffers(dev, &cai, c), "command buffer allocation", c)) return false;
+    for (VkFence* f : {&fence, &flight.fence})
+        if (!made(vkCreateFence(dev, &fci, nullptr, f), "fence", f)) return false;
     const VkSemaphoreCreateInfo semi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (VkSemaphore* s : {&copied, &flight.copied, &rendered, &flight.rendered, &bound_sem, &flight.bound_sem}) vkCreateSemaphore(dev, &semi, nullptr, s);
+    for (VkSemaphore* s : {&copied, &flight.copied, &rendered, &flight.rendered, &bound_sem, &flight.bound_sem})
+        if (!made(vkCreateSemaphore(dev, &semi, nullptr, s), "semaphore", s)) return false;
     if (copy_family != ~0u) {
         vkGetDeviceQueue(dev, copy_family, 0, &xfer);
         if (fp[copy_family].queueCount > 1) vkGetDeviceQueue(dev, copy_family, 1, &rbq);
@@ -246,7 +262,8 @@ bool Renderer::Impl::Setup(std::string& error) {
     recorders.resize(Gow3::Cpu::plan.recorders);
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     for (auto& w : recorders)
-        for (auto& p : w.pool) vkCreateCommandPool(dev, &pci, nullptr, &p);
+        for (auto& p : w.pool)
+            if (!made(vkCreateCommandPool(dev, &pci, nullptr, &p), "recorder command pool", &p)) return false;
     for (u32 k = 0; k + 1 < recorders.size(); ++k)
         threads.emplace_back([this, k] {
 #ifdef _WIN32
@@ -302,7 +319,7 @@ bool Renderer::Impl::Setup(std::string& error) {
     VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, sizeof(Push)};
     const VkDescriptorSetLayout layouts[2]{set_layout, table_layout};
     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 2, layouts, 1, &pcr};
-    if (const VkResult e = vkCreatePipelineLayout(dev, &plci, nullptr, &layout); e != VK_SUCCESS) Report(std::format("vkCreatePipelineLayout {}", (int)e));
+    if (!made(vkCreatePipelineLayout(dev, &plci, nullptr, &layout), "pipeline layout", &layout)) return false;
     if (caps.path != ShaderPath::Objects) {
         // The build waits for this load: with the AOT the startup screen shows it as a stage of its own.
         if (ShaderCache::Instance().Enabled() && ShaderCache::Instance().Kind() == CacheKind::Aot) Aot::SetPhase(Aot::Phase::Cache);
