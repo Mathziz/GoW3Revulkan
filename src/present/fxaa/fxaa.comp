@@ -55,12 +55,15 @@ const float kStep[kSteps] = float[](1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 4.0,
 float Luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 #ifdef GOW3_DEPTH
 float InverseDistance(ivec2 q, ivec2 size) { return 1.0 / max(texelFetch(depth, clamp(q, ivec2(0), size - 1), 0).r, 1e-6); }
+bool IsCrease(float bend, float c, float l, float r, float u, float d) {
+    return bend > kCrease * max(c, max(max(l, r), max(u, d)));
+}
 bool GeometryEdge(ivec2 p, ivec2 size) {
     float c = InverseDistance(p, size);
     float l = InverseDistance(p + ivec2(-1, 0), size), r = InverseDistance(p + ivec2(1, 0), size);
     float u = InverseDistance(p + ivec2(0, -1), size), d = InverseDistance(p + ivec2(0, 1), size);
     float bend = max(abs(l + r - 2.0 * c), abs(u + d - 2.0 * c));
-    return bend > kCrease * max(c, max(max(l, r), max(u, d)));
+    return IsCrease(bend, c, l, r, u, d);
 }
 #endif
 float LumaAt(vec2 uv) { return Luma(textureLod(src, uv, 0.0).rgb); }
@@ -80,6 +83,10 @@ layout(constant_id = 2) const float kMix = 0.0;
 layout(constant_id = 3) const float kThinMix = 0.0;
 const float kTouch = 0.008;   // below this luma range (2 of 255) a blend moves the pixel by 1 of 255 at most: not looked at
 ivec2 dsize;
+#ifdef GOW3_STRONG
+bool IsX2() { return kMix == 0.0 && kThinMix == 0.0; }
+bool cachedEdge;
+#endif
 bool Inside(ivec2 q) { return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, dsize)); }
 float Inv(ivec2 q) { return 1.0 / max(texelFetch(depth, clamp(q, ivec2(0), dsize - 1), 0).r, 1e-6); }
 // The geometry jumps between q and q + d: each side's slope of inverse distance, carried across the pair, misses the other
@@ -138,6 +145,9 @@ bool Silhouette(ivec2 p, vec3 c, vec3 cN, vec3 cS, vec3 cW, vec3 cE, out vec3 re
     // its first miss), so only a side that bends fetches the pixel beyond the neighbor.
     float wc = Inv(p), wl = Inv(p + left), wr = Inv(p + right), wu = Inv(p + up), wd = Inv(p + down);
     float bx = abs(wl + wr - 2.0 * wc), by = abs(wu + wd - 2.0 * wc);
+#ifdef GOW3_STRONG
+    cachedEdge = IsCrease(max(bx, by), wc, wl, wr, wu, wd);
+#endif
     bool jW = Inside(p + left) && bx > kJump * max(wc, wl) && abs(wc - 2.0 * wl + Inv(p + 2 * left)) > kJump * max(wc, wl);
     bool jE = Inside(p + right) && bx > kJump * max(wc, wr) && abs(wc - 2.0 * wr + Inv(p + 2 * right)) > kJump * max(wc, wr);
     bool jN = Inside(p + up) && by > kJump * max(wc, wu) && abs(wc - 2.0 * wu + Inv(p + 2 * up)) > kJump * max(wc, wu);
@@ -147,10 +157,29 @@ bool Silhouette(ivec2 p, vec3 c, vec3 cN, vec3 cS, vec3 cW, vec3 cE, out vec3 re
     if (kSilhouette <= 0.0) return true;  // over MSAA 4x: silhouettes stay as its resolve left them, unsearched
     vec3 accH = vec3(0.0), accV = vec3(0.0);
     float wH = 0.0, wV = 0.0, lenH = 0.0, lenV = 0.0, len, a;
-    if (jN) { a = Coverage(p, up, right, len); if (a > 0.0) { accH += a * (cN - c); wH += a; lenH = max(lenH, len); } }
-    if (jS) { a = Coverage(p, down, right, len); if (a > 0.0) { accH += a * (cS - c); wH += a; lenH = max(lenH, len); } }
-    if (jW) { a = Coverage(p, left, down, len); if (a > 0.0) { accV += a * (cW - c); wV += a; lenV = max(lenV, len); } }
-    if (jE) { a = Coverage(p, right, down, len); if (a > 0.0) { accV += a * (cE - c); wV += a; lenV = max(lenV, len); } }
+    {
+        // Lanes can trace different sides in the same loop. Taking the lowest bit preserves the N, S, W, E blend order.
+        const int kNorth = 1, kSouth = 2, kWest = 4, kEast = 8;
+        int sides = (jN ? kNorth : 0) | (jS ? kSouth : 0) | (jW ? kWest : 0) | (jE ? kEast : 0);
+        while (sides != 0) {
+            int side = sides & -sides;
+            sides ^= side;
+            bool horizontal = side == kNorth || side == kSouth;
+            ivec2 n = horizontal ? (side == kNorth ? up : down) : (side == kWest ? left : right);
+            a = Coverage(p, n, horizontal ? right : down, len);
+            if (a > 0.0) {
+                if (horizontal) {
+                    accH += a * ((side == kNorth ? cN : cS) - c);
+                    wH += a;
+                    lenH = max(lenH, len);
+                } else {
+                    accV += a * ((side == kWest ? cW : cE) - c);
+                    wV += a;
+                    lenV = max(lenV, len);
+                }
+            }
+        }
+    }
     if (wH + wV <= 0.0) return false;
     float fh = wV == 0.0 ? 1.0 : (wH == 0.0 ? 0.0 : (lenH > lenV ? 1.0 : (lenH < lenV ? 0.0 : 0.5)));
     vec3 acc = mix(accV, accH, fh);
@@ -169,7 +198,14 @@ vec3 Search(ivec2 p, vec2 uv, vec2 rcp, vec3 center, float lumaM, float lumaN, f
         return center;
     }
 #ifdef GOW3_DEPTH
-    if (!GeometryEdge(p, dsize)) {
+#ifdef GOW3_STRONG
+    // x2 can also reach Search without Silhouette when the contrast is just below kTouch.
+    bool reuse = IsX2() && range >= kTouch;
+    bool geometryEdge = reuse ? cachedEdge : GeometryEdge(p, dsize);
+#else
+    bool geometryEdge = GeometryEdge(p, dsize);
+#endif
+    if (!geometryEdge) {
         return center;
     }
 #endif
