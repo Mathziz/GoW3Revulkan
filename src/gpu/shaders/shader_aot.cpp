@@ -21,6 +21,7 @@
 #endif
 #include "main/cpu.h"
 #include "main/host.h"
+#include "gpu/shaders/gcn_internal.h"
 #include "gpu/shaders/shader_cache.h"
 #include "gpu/shaders/shader_catalog.h"
 #include "gpu/shaders/shader_contract.h"
@@ -29,6 +30,8 @@
 #include "gpu/renderer_impl.h"
 
 namespace Gpu {
+using Aot::NegativeDim;
+using Aot::NegativeReason;
 namespace {
 // The AOT report: the console and gow3.log.
 [[gnu::format(printf, 1, 2)]] void Say(const char* format, ...) {
@@ -563,6 +566,140 @@ bool LoadContract(const ContractScope& scope, Contract& out, u64& pair) {
     return true;
 }
 
+// The predictions of a multisampled class that the translator refuses for good, so a launch does not translate them again only to
+// fail: contract-neg-hash2-<aes|xxh>-s<1|2>.cache. They belong to one pair (its checksum) and never stand for a shader: the
+// recipes, the JIT and the pipelines see the variant as missing, as before. x1 keeps none.
+constexpr u32 kNegativeMagic = 0x474E3347;  // "G3NG"
+constexpr u16 kNegativeVersion = 1;
+constexpr u32 kNegativesMax = 4096;
+struct Negative {
+    u64 key;  // Recipe::Key
+    u8 stage;
+    NegativeReason reason;
+    NegativeDim dim;
+    u8 reserved;
+    u32 pc;  // of the refused instruction
+    bool operator==(const Negative&) const = default;
+    std::pair<u64, u8> Id() const { return {key, stage}; }
+};
+struct NegativeHead {
+    u32 magic;
+    u16 version, head_size;
+    u32 count;
+    u16 record_size;
+    u8 sample_class, family;
+    u32 emitter_version, reserved;
+    u64 stamp_v, pair;  // KeptStamp of the variants; PairHead::checksum
+    u64 checksum;       // Checksum of the whole file
+};
+static_assert(sizeof(Negative) == 16 && offsetof(Negative, pc) == 12);
+static_assert(sizeof(NegativeHead) == 48 && offsetof(NegativeHead, record_size) == 12 && offsetof(NegativeHead, stamp_v) == 24 && offsetof(NegativeHead, checksum) == 40);
+constexpr u64 kNegativeBytesMax = sizeof(NegativeHead) + u64(kNegativesMax) * sizeof(Negative);
+
+struct Negatives {
+    std::vector<Negative> list;  // by Id
+    bool readable = true;        // false: a file is there and what it holds is not known, so it is not replaced
+    bool Contains(u64 key, u8 stage) const { return std::ranges::binary_search(list, std::pair(key, stage), {}, &Negative::Id); }
+};
+
+bool HasNegatives(const ContractScope& scope) { return scope.sample_class == 1 || scope.sample_class == 2; }
+
+std::filesystem::path NegativePath(const ContractScope& scope) {
+    return scope.directory / std::format("contract-neg-hash2-{}-s{}.cache", HashFamilyName(), scope.sample_class);
+}
+
+std::vector<u8> EncodeNegatives(const ContractScope& scope, u64 pair, std::span<const Negative> list) {
+    NegativeHead head{kNegativeMagic, kNegativeVersion, sizeof(NegativeHead), u32(list.size()), sizeof(Negative), u8(scope.sample_class), HashFamily(),
+                      Aot::kEmitterVersion, 0, KeptStamp(scope, scope.sample_class, kKeptFormat), pair, 0};
+    std::vector<u8> bytes(sizeof(head) + list.size_bytes());
+    std::memcpy(bytes.data(), &head, sizeof(head));
+    if (!list.empty()) std::memcpy(bytes.data() + sizeof(head), list.data(), list.size_bytes());
+    head.checksum = Checksum(bytes, offsetof(NegativeHead, checksum));
+    std::memcpy(bytes.data(), &head, sizeof(head));
+    return bytes;
+}
+
+// The negatives of `pair`, whose contract is `variants`: every record names one of its multisampled variants, or none is used.
+FileState DecodeNegatives(const ContractScope& scope, u64 pair, const std::vector<Kept>& variants, std::span<u8> bytes, std::vector<Negative>& out) {
+    NegativeHead head;
+    if (bytes.size() < sizeof(head)) return FileState::Damaged;
+    std::memcpy(&head, bytes.data(), sizeof(head));
+    if (head.magic != kNegativeMagic || head.version != kNegativeVersion || head.head_size != sizeof(head) || head.count > kNegativesMax ||
+        head.record_size != sizeof(Negative) || head.sample_class != scope.sample_class || head.family != HashFamily() || head.reserved ||
+        bytes.size() != sizeof(head) + u64(head.count) * sizeof(Negative) || head.checksum != Checksum(bytes, offsetof(NegativeHead, checksum)))
+        return FileState::Damaged;
+    if (head.emitter_version != Aot::kEmitterVersion || head.stamp_v != KeptStamp(scope, scope.sample_class, kKeptFormat) || head.pair != pair) return FileState::Stale;
+    std::vector<Negative> list(head.count);
+    if (!list.empty()) std::memcpy(list.data(), bytes.data() + sizeof(head), list.size() * sizeof(Negative));
+    if (std::ranges::adjacent_find(list, std::ranges::greater_equal{}, &Negative::Id) != list.end()) return FileState::Damaged;
+    std::unordered_map<u64, const Kept*> by_key;
+    if (!list.empty())
+        for (const Kept& v : variants) by_key.emplace(v.key, &v);
+    for (const Negative& n : list) {
+        if (n.reason != NegativeReason::Mimg40CompareMs || (n.dim != NegativeDim::D2Ms && n.dim != NegativeDim::D2MsArray) || n.reserved) return FileState::Damaged;
+        const auto it = by_key.find(n.key);
+        const Gcn::Dim dim = n.dim == NegativeDim::D2Ms ? Gcn::Dim::D2Ms : Gcn::Dim::D2MsArray;
+        if (it == by_key.end() || it->second->recipe.h.stage != n.stage ||
+            std::ranges::none_of(it->second->recipe.spec, [&](u64 w) { return Gcn::Unpack(w).dim == dim; }))
+            return FileState::Damaged;
+    }
+    out = std::move(list);
+    return FileState::Valid;
+}
+
+Negatives ReadNegatives(const ContractScope& scope, u64 pair, const std::vector<Kept>& variants) {
+    Negatives negatives;
+    if (!pair || !HasNegatives(scope)) return negatives;
+    std::vector<u8> bytes;
+    FileState state = ReadWhole(NegativePath(scope), kNegativeBytesMax, bytes);
+    if (state == FileState::Valid) state = DecodeNegatives(scope, pair, variants, bytes, negatives.list);
+    if (state == FileState::Damaged || state == FileState::Stale)
+        Say("AOT: %s is %s, not used\n", NegativePath(scope).filename().string().c_str(), state == FileState::Damaged ? "damaged" : "of another contract or translator");
+    negatives.readable = state != FileState::Unreadable;
+    return negatives;
+}
+
+// Adds `fresh` to the negatives of `pair`, while that is still the pair in use.
+void PublishNegatives(const ContractScope& scope, u64 pair, std::vector<Negative> fresh) {
+    const WriterLock lock(scope);
+    if (!lock) return;
+    const Banks banks = ReadBanks(scope);
+    const auto current = CurrentBank(banks);
+    if (!current || banks[*current].checksum != pair) return Say("AOT: contract s%u changed meanwhile, its new negatives are dropped\n", scope.sample_class);
+    const std::vector<Kept>& variants = banks[*current].contract.variants;
+    const Negatives kept = ReadNegatives(scope, pair, variants);
+    if (!kept.readable) return;
+    fresh.insert(fresh.end(), kept.list.begin(), kept.list.end());
+    std::ranges::stable_sort(fresh, {}, &Negative::Id);
+    const auto repeated = std::ranges::unique(fresh, {}, &Negative::Id);
+    fresh.erase(repeated.begin(), repeated.end());
+    if (fresh == kept.list) return;
+    if (fresh.size() > kNegativesMax) return Say("AOT: contract s%u: %zu negatives are past the limit of %u, the file stays as it is\n", scope.sample_class, fresh.size(), kNegativesMax);
+    std::vector<u8> bytes = EncodeNegatives(scope, pair, fresh);
+    std::vector<Negative> check;
+    if (DecodeNegatives(scope, pair, variants, bytes, check) != FileState::Valid) return Say("AOT: contract s%u: its negatives would not be read back, not kept\n", scope.sample_class);
+    const auto path = NegativePath(scope);
+    Aot::RemoveStaleTemporaries(scope.directory, path.filename().native());
+    if (Publish(path, bytes)) Say("AOT: contract s%u: %zu negatives kept (%zu before)\n", scope.sample_class, fresh.size(), kept.list.size());
+}
+
+// The refusal the negatives keep: image_sample_c (MIMG 40) on a multisampled image. `error` must be the emitter's whole text for that
+// one instruction, over the analysis and specs it was given; any other failure is tried again by every launch.
+std::optional<Negative> Classify(u64 key, Gcn::Stage stage, const Gcn::Analysis& analysis, std::span<const Gcn::SlotSpec> specs, const std::string& error) {
+    constexpr u16 kSampleC = 40;
+    if (!analysis.error.empty() || !analysis.program) return {};
+    const std::vector<Gcn::Inst>& insts = analysis.program->insts;
+    const auto at = std::ranges::find_if(insts, [&](const Gcn::Inst& i) {
+        return i.enc == Gcn::MIMG && i.op == kSampleC && error == std::format("mimg 40 at {:#x} compare on multisampled", i.pc);
+    });
+    if (at == insts.end() || std::ranges::count(insts, at->pc, &Gcn::Inst::pc) != 1) return {};
+    const auto slot = [&](std::int16_t k, Gcn::SlotKind kind) { return k >= 0 && size_t(k) < analysis.slots.size() && size_t(k) < specs.size() && analysis.slots[k].kind == kind; };
+    if (!slot(at->tex, Gcn::SlotKind::Texture) || !slot(at->smp, Gcn::SlotKind::Sampler)) return {};
+    const Gcn::Dim dim = specs[at->tex].dim;
+    if (dim != Gcn::Dim::D2Ms && dim != Gcn::Dim::D2MsArray) return {};
+    return Negative{key, u8(stage), NegativeReason::Mimg40CompareMs, dim == Gcn::Dim::D2Ms ? NegativeDim::D2Ms : NegativeDim::D2MsArray, 0, at->pc};
+}
+
 } // namespace
 
 // Gets every variant the game can ask for into the cache, in this order: the recipes (what the player's runs and the JIT
@@ -588,6 +725,7 @@ void Renderer::Impl::AotBuild() {
     // they met, added below) and their PS programs' code.
     std::unordered_set<u64> met_keys, met_ps;
     std::erase_if(recipes, [&](Recipe& r) { return r.Adapt(no_srnf), !met_keys.insert(r.Key()).second; });
+    const std::unordered_set<u64> recipe_keys = met_keys;  // before note_met adds predictions: what the game really asked for
     for (const Recipe& r : recipes) if (r.h.stage == u8(Gcn::Stage::Pixel)) met_ps.insert(r.h.code_hash);
     const auto note_met = [&](const Recipe& r, u64 key) {
         if (r.h.stage == u8(Gcn::Stage::Pixel) && met_ps.contains(r.h.code_hash)) met_keys.insert(key);
@@ -705,8 +843,16 @@ void Renderer::Impl::AotBuild() {
     };
     // What a job costs, for the remaining-time estimate: the driver's compile is ~98% of the time and follows the program's size.
     const auto weight = [](const Job& job) { return 64u + u32((job.code.size() ? job.code.size() : job.prog ? job.prog->size : 0) / 4); };
+    // What came of a job, one element each (the workers write their own). None: no code, an exception or a failure of the cache or the
+    // driver, which says nothing about the variant.
+    enum class Outcome : u8 { None, Settled, Refused };
+    struct Result {
+        Outcome outcome = Outcome::None;
+        Negative negative{};  // Refused
+    };
     // Builds the jobs. Prints what came of them (the first runs of a generator are read from this).
     const auto run = [&](const char* what, std::vector<Job>& jobs) {
+        std::vector<Result> results(jobs.size());
         // A job without code (its program is not in the game's files) never compiles: alone it must not re-arm the cooldown.
         // Armed before the work, so a crash in the translator or the driver trips the breaker for the next launch.
         if (std::ranges::any_of(jobs, [](const Job& j) { return j.spirv || j.prog || !j.code.empty(); })) Gow3::BeginAotBuild();
@@ -729,13 +875,17 @@ void Renderer::Impl::AotBuild() {
                 const auto t = std::chrono::steady_clock::now();
                 Gcn::Input in = r.Input();
                 in.code = code, in.fetch = fetch;
+                const Gcn::Analysis analysis = Gcn::Analyze(in);
+                const std::vector<Gcn::SlotSpec> specs = r.Specs();
                 std::string err;
                 std::vector<u32> spirv;
                 u64 out_mask = 0;
-                const bool ok = Gcn::EmitSpirv(Gcn::Analyze(in), in, r.Specs(), spirv, out_mask, err, true);
+                const bool ok = Gcn::EmitSpirv(analysis, in, specs, spirv, out_mask, err, true);
                 emit_ns += since(t), ++emitted;
                 if (!ok) {
                     ++failed, fail(std::format("stage {}: {}", (int)stage, err));
+                    const std::optional<Negative> negative = Classify(job.key, stage, analysis, specs, err);
+                    results[k] = negative ? Result{Outcome::Refused, *negative} : Result{Outcome::Settled};
                     return cache.Completed(w);
                 }
                 stored += !cache.ContainsContent(ShaderCache::ContentHash(spirv, out_mask)), spirv_bytes += spirv.size() * 4;
@@ -776,6 +926,7 @@ void Renderer::Impl::AotBuild() {
                 wad_keys[f].push_back(job.key);
                 if (has_binary) wad_binaries[f].push_back(binary_key);
             }
+            if (has_binary || caps.path != ShaderPath::Objects) results[k].outcome = Outcome::Settled;
             cache.Completed(w);
         });
         const auto each = [](std::atomic<u64>& ns, u32 n) { return n ? ns.load() / 1e6 / n : 0.0; };
@@ -786,6 +937,7 @@ void Renderer::Impl::AotBuild() {
                      binaries.load(), binary_bytes.load() / 1024.0, each(driver_ns, binaries), missing.load(), failed.load(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         for (const auto& [why, count] : reasons) Say("AOT:   %u x %s\n", count, why.c_str());
+        return results;
     };
 
     // The recipes first, all of them: what the player's runs met and what the JIT had to translate during play.
@@ -827,14 +979,21 @@ void Renderer::Impl::AotBuild() {
     u64 pair = 0;  // checksum of the pair on the disk that holds `contract` (0: none)
     std::deque<Parser::Program> kept_code;  // where the code of the variants read from the file lies, for their jobs
     size_t wad_total = 0, embedded_pending = 0;
+    Negatives negatives;
+    size_t refused_before = 0;
+    // A pending prediction an earlier launch saw the translator refuse. It still counts as a WAD variant, but takes no job, no place
+    // in the lazy budget and no part in arming the cooldown. A variant a recipe asks for, or with SPIR-V, is never one.
+    const auto refused = [&](const Recipe& r, u64 key) { return !recipe_keys.contains(key) && !cache.Contains(key) && negatives.Contains(key, r.h.stage); };
     if (LoadContract(scope, contract, pair)) {
         Say("AOT: contract of %zu variants read from the cache (%.1f s)\n", contract.variants.size(), seconds());
+        negatives = ReadNegatives(scope, pair, contract.variants);
         for (Kept& v : contract.variants) {
             note_met(v.recipe, v.key);
             if (v.recipe.h.stage == u8(Gcn::Stage::Compute)) compute_keys.push_back(v.key);
             if (rect_variant(v.recipe)) continue;
             wad_total += v.file != 0;
             if (!pending_of(v.key)) continue;
+            if (refused(v.recipe, v.key)) { ++refused_before; continue; }
             embedded_pending += v.file == 0;
             Parser::Program& at = kept_code.emplace_back();
             at.file = v.file, at.start = v.code_start, at.size = v.code_size, at.fetch_start = v.fetch_start, at.fetch_size = v.fetch_size;
@@ -895,6 +1054,7 @@ void Renderer::Impl::AotBuild() {
         }
         contract.has_pipelines = need_pl;
         if (complete) pair = PublishPair(scope, contract);
+        negatives = ReadNegatives(scope, pair, contract.variants);
         for (Contracted& c : contracts) {
             const u32 file = file_index(c);
             note_met(c.recipe, c.key);
@@ -902,6 +1062,7 @@ void Renderer::Impl::AotBuild() {
             if (rect_variant(c.recipe)) continue;
             wad_total += c.file != ~0u;
             if (!pending_of(c.key)) continue;
+            if (refused(c.recipe, c.key)) { ++refused_before; continue; }
             embedded_pending += c.file == ~0u;
             Job job{std::move(c.recipe), c.key, cache.Contains(c.key), nullptr, {}, c.code, c.fetch};
             if (file != ~0u) job.files = {file};
@@ -924,8 +1085,17 @@ void Renderer::Impl::AotBuild() {
     if (Aot::lazy) jobs.resize(std::min(pending, embedded_pending + wad_budget));
     Say("AOT: contract: %zu WAD variants total, %zu pending (%zu embedded), %zu started now%s\n",
         wad_total, pending, embedded_pending, jobs.size(), Aot::lazy ? " (lazy: 25% of WAD total)" : "");
+    if (refused_before) Say("AOT: contract: %zu predictions the translator refused in an earlier launch, not tried again\n", refused_before);
     Aot::SetPhase(Aot::Phase::Variants);
-    run("contract", jobs);
+    const std::vector<Result> results = run("contract", jobs);
+    if (pair && HasNegatives(scope) && negatives.readable) {
+        std::vector<Negative> fresh;
+        for (const Result& r : results)
+            if (r.outcome == Outcome::Refused && !recipe_keys.contains(r.negative.key)) fresh.push_back(r.negative);
+        const auto unsettled = std::ranges::count(results, Outcome::None, &Result::outcome);
+        if (!fresh.empty() && unsettled) Say("AOT: contract: %zu refusals not kept: %zu jobs have no result\n", fresh.size(), size_t(unsettled));
+        else if (!fresh.empty()) PublishNegatives(scope, pair, std::move(fresh));
+    }
 
     using Clock = std::chrono::steady_clock;
     if (caps.path != ShaderPath::Objects) {

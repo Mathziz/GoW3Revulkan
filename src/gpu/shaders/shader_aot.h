@@ -26,6 +26,11 @@ inline void SetPhase(Phase next) {
     if (next != Phase::Finished) phase_start[static_cast<unsigned>(next)] = ShaderCache::Instance().Snapshot();
     phase.store(next, std::memory_order_release);
 }
+// The refusals of the translator the AOT keeps beside the contract, as the file stores them. Bump the version when the emitter comes to
+// translate one of them or words it differently: the kept ones are dropped, the shader cache is not.
+inline constexpr std::uint32_t kEmitterVersion = 1;
+enum class NegativeReason : std::uint8_t { Mimg40CompareMs = 1 };
+enum class NegativeDim : std::uint8_t { D2Ms = 1, D2MsArray = 2 };
 // What a writer that died between its write and its rename left of `name` in `dir` (<name>.<pid>.tmp); shader_runtime.cpp.
 void RemoveStaleTemporaries(const std::filesystem::path& dir, std::basic_string_view<std::filesystem::path::value_type> name);
 } // namespace Gpu::Aot
