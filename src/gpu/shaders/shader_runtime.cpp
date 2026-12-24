@@ -329,6 +329,12 @@ ShaderRef Renderer::Impl::Shader(Gcn::Stage stage, u64 prog, const u32* user, co
     return s;
 }
 
+// True once per key and thread: what a debug run's draws pay for Aot::Sets is this probe.
+static bool FirstDemand(u64 key) {
+    static thread_local Flat<u8> seen;
+    return !seen.Find(key) && (seen[key] = 1);
+}
+
 ShaderRef Renderer::Impl::Translated(Gcn::Stage stage, u64 prog, const CpuRead& cpu, Prepared& p, u64& out_mask) {
     const u64 key = p.key;
     const bool clear_rect = HasClearRectVs() && p.in.rect && ClearVs(p.in.code);
@@ -350,6 +356,8 @@ ShaderRef Renderer::Impl::Translated(Gcn::Stage stage, u64 prog, const CpuRead& 
         }
     }
     if (clear_rect) return out_mask = 1, clear_rect_ref;
+    // Ahead of the memo, which a traced frame can have filled without a demand noted.
+    if (Aot::Sets::on && stage == Gcn::Stage::Compute && !stats.trace && !p.in.probe && !p.in.boom && FirstDemand(key)) Aot::Sets::Demand(Aot::Sets::kCompute, key);
     auto& memo = Memos().shaders;  // compiled shaders stay
     if (const auto* m = memo.Find(key)) return out_mask = m->second, m->first;
     // First use of this variant on the thread (translated now, found in the cache or made ready ahead by Discover or a
@@ -789,6 +797,10 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
     const auto start = std::chrono::steady_clock::now();
     const std::string name = path.filename().string();
     const PipelineFileHead now = PipelineHeadOf(pd, caps, blend_interlock);
+    if (Aot::Sets::on) {
+        const u64 rules[]{now.build_stamp, u64(caps.storage_image_read_without_format)};
+        Aot::Sets::manifest.rules = PieceHash::Stable64(rules, sizeof(rules));
+    }
     PipelineFileHead head{};
     std::vector<u64> keys;
     bool manifest_ok = false;
@@ -830,6 +842,16 @@ bool Renderer::Impl::LoadPipelineFile(const std::filesystem::path& path) {
         manifest_gfx.clear(), manifest_cs.clear();
         manifest_gfx.reserve((manifest_ok ? gfx.size() : 0) + kManifestRoom), manifest_cs.reserve((manifest_ok ? cs.size() : 0) + kManifestRoom);
         if (manifest_ok) manifest_gfx.insert(gfx.begin(), gfx.end()), manifest_cs.insert(cs.begin(), cs.end());
+    }
+    if (Aot::Sets::on) {
+        Aot::Sets::Manifest& m = Aot::Sets::manifest;
+        std::string uuid;
+        for (const u8 b : head.cache_uuid) uuid += std::format("{:02x}", b);
+        m.origin = std::format("{} of GPU {:04x}:{:04x}, driver {:#x}, cache UUID {}, shader path {}, build {:016x}, blob {:016x}, manifest {:016x} of {} + {} keys{}",
+                               name, head.vendor_id, head.device_id, head.driver_version, uuid, head.path, head.build_stamp, head.blob_hash, head.manifest_hash,
+                               head.gfx_manifest_count, head.cs_manifest_count, manifest_ok ? "" : ", stale or damaged");
+        m.loaded = manifest_ok;
+        if (manifest_ok) m.keys[Aot::Sets::kGraphics].assign(gfx.begin(), gfx.end()), m.keys[Aot::Sets::kCompute].assign(cs.begin(), cs.end());
     }
     pipeline_cache_bytes = size_t(head.blob_size);
     Gow3::Log(std::format("Pipeline cache: loaded {:.1f} MB from {}, manifest {} ({:.0f} ms)", head.blob_size / 1048576.0, name,
@@ -896,6 +918,7 @@ void Renderer::Impl::SavePipelineCache() {
     ShaderCache& sc = ShaderCache::Instance();
     if (caps.path == ShaderPath::Objects || !pipeline_cache || !sc.Enabled()) return;
     std::scoped_lock l(pipeline_cache_save_lock);
+    if (Aot::Sets::on) Aot::Sets::Report();
     const u32 before = pipeline_cache_dirty.load(std::memory_order_acquire);
     if (before == 0) return;
     // The manifest before the driver's data: whatever it lists was in the cache when the data was taken.
@@ -1412,6 +1435,11 @@ CompiledPipeline Renderer::Impl::GetGraphicsPipeline(const ShaderRef& vs, const 
     GraphicsPipelineKey gkey{vs.key, ps ? ps.key : 0ull, (raw_state.flags & FixedPipelineState::kHasGs) ? gs.key : 0ull, raw_state};
     const u64 rh = gkey.Hash();
     if (temp_pipelog) TempPlUse(gkey, rh);
+    if (Aot::Sets::on && !stats.trace && !boom_on && FirstDemand(rh)) {
+        GraphicsPipelineKey canonical = gkey;
+        canonical.state.Canonicalize(caps);
+        Aot::Sets::Demand(Aot::Sets::kGraphics, canonical.Hash());
+    }
     auto& pm = Memos().pipelines;
     if (const auto* m = pm.Find(rh)) return *m;
     if (!stats.trace && !boom_on) Recipes::Instance().NotePipeline(gkey.vs_key, gkey.ps_key, gkey.gs_mask, raw_state);

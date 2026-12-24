@@ -4,9 +4,13 @@
 // once each, with the driver's binary of every shader for the GPU in use. A draw then finds its shader ready; what is not
 // there is translated by the JIT and becomes a recipe for the next run's build. Renderer::Impl::AotBuild is the build.
 #pragma once
+#include <array>
 #include <atomic>
 #include <filesystem>
+#include <string>
 #include <string_view>
+#include <vector>
+#include "debug/debug.h"
 #include "gpu/shaders/shader_cache.h"
 
 namespace Gpu::Aot {
@@ -33,4 +37,23 @@ enum class NegativeReason : std::uint8_t { Mimg40CompareMs = 1 };
 enum class NegativeDim : std::uint8_t { D2Ms = 1, D2MsArray = 2 };
 // What a writer that died between its write and its rename left of `name` in `dir` (<name>.<pid>.tmp); shader_runtime.cpp.
 void RemoveStaleTemporaries(const std::filesystem::path& dir, std::basic_string_view<std::filesystem::path::value_type> name);
+// Configurations the last Contracts() could not derive.
+inline std::uint32_t unconverted = 0;
+
+// Debug runs (GOW3_AOT_SETS=0 turns it off): which keys of the pipeline manifest (M) does nothing known ask for? E is what the contract
+// derives, the recipes hold and the draws demanded, over the three sample classes, one launch each. A diagnosis: it writes its own
+// inventories and the log, never the manifest.
+namespace Sets {
+inline const bool on = Gow3::DebugAuto("GOW3_AOT_SETS");
+enum Domain : std::size_t { kGraphics, kCompute, kDomains };
+struct Manifest {  // as this launch loaded it, before anything is added
+    bool loaded = false;  // false: `origin` says why, which is not an empty manifest
+    std::string origin = "no whole .g3p of this GPU, driver and shader path";
+    std::uint64_t rules = 0;  // what this build's keys follow
+    std::array<std::vector<std::uint64_t>, kDomains> keys;  // ascending
+};
+inline Manifest manifest;
+void Demand(Domain domain, std::uint64_t key);  // a draw or dispatch asked for it (compute: the translation key); any thread
+void Report();                                  // again, when there were demands since the last one
+} // namespace Sets
 } // namespace Gpu::Aot

@@ -7,6 +7,7 @@
 #include <set>
 #include "gpu/textures.h"
 #include "gpu/renderer_impl.h"
+#include "gpu/shaders/shader_aot.h"
 #include "main/cpu.h"
 
 namespace Gpu {
@@ -600,9 +601,10 @@ void Renderer::Impl::Contracts(const Catalog::Data& data, std::vector<Contracted
     // Parse order (the executable, then the WADs by name, the catalog sorted its files), then by key: the same on every launch.
     std::vector<Contracted> all;
     std::map<std::string, u32> why;
+    Aot::unconverted = 0;
     for (Mine& m : mine) {
         std::ranges::move(m.list, std::back_inserter(all));
-        for (const auto& [reason, count] : m.why) why[reason] += count;
+        for (const auto& [reason, count] : m.why) why[reason] += count, Aot::unconverted += count;
     }
     std::ranges::sort(all, {}, [](const Contracted& c) { return std::pair{c.file + 1, c.key}; });
     std::unordered_map<u64, size_t> placed;  // key -> its place in `out`: configurations of several paths can share a variant

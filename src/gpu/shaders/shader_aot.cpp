@@ -700,7 +700,265 @@ std::optional<Negative> Classify(u64 key, Gcn::Stage stage, const Gcn::Analysis&
     return Negative{key, u8(stage), NegativeReason::Mimg40CompareMs, dim == Gcn::Dim::D2Ms ? NegativeDim::D2Ms : NegativeDim::D2MsArray, 0, at->pc};
 }
 
+// What one sample class knows of the manifest's keys, for the set difference of debug runs: aot-sets-hash2-<aes|xxh>-s<class>.cache.
+// Its contract and recipes as its last eligible launch read them, before the lazy cut, and every demand of its launches.
+constexpr u32 kSetsMagic = 0x53533347;  // "G3SS"
+constexpr u16 kSetsVersion = 1;
+constexpr size_t kFromContract = 0, kFromRecipes = 1, kFromDemands = 2, kSources = 3;
+enum Gap : u32 {  // why an inventory may lack keys
+    kNotRead = 1u << 0,          // only demands: no eligible launch yet
+    kPartialIndex = 1u << 1,     // the parser could not read every file
+    kPartialCatalog = 1u << 2,   // nor the catalog
+    kUnconverted = 1u << 3,      // configurations Contracts() could not derive
+    kUnknownConversion = 1u << 4,  // a contract from the disk whose reading left no inventory
+};
+struct InventoryHead {
+    u32 magic;
+    u16 version, head_size;
+    u8 sample_class, family;
+    u16 reserved;
+    u32 gaps, unconverted;
+    u32 gated, unbuilt;  // the contract's pipelines whose PS program no recipe met; with a program not in the cache
+    u32 reserved2;
+    u64 rules, corpus;   // what the keys follow (InventoryRules); the game's files and the recipes they come from
+    u64 pair;            // PairHead::checksum of the contract
+    u32 counts[Aot::Sets::kDomains][kSources];
+    u64 checksum;        // Checksum of the whole file
+};
+static_assert(sizeof(InventoryHead) == 88 && offsetof(InventoryHead, rules) == 32 && offsetof(InventoryHead, counts) == 56 && offsetof(InventoryHead, checksum) == 80);
+struct Inventory {
+    InventoryHead head{.gaps = kNotRead};
+    std::array<std::array<std::vector<u64>, kSources>, Aot::Sets::kDomains> keys;  // ascending; compute: translation keys
+};
+constexpr u64 kInventoryBytesMax = sizeof(InventoryHead) + u64(kSectionItemsMax) * kSources * Aot::Sets::kDomains * sizeof(u64);
+
+void SortUnique(std::vector<u64>& keys) {
+    std::ranges::sort(keys);
+    const auto repeated = std::ranges::unique(keys);
+    keys.erase(repeated.begin(), repeated.end());
+}
+
+u64 InventoryRules() {
+    const u64 parts[]{Aot::Sets::manifest.rules, kKeptFormat, kAotPipelineVersion, HashFamily()};
+    return PieceHash::Stable64(parts, sizeof(parts));
+}
+
+std::vector<u8> EncodeInventory(unsigned sample_class, u64 rules, const Inventory& inventory) {
+    InventoryHead head = inventory.head;
+    head.magic = kSetsMagic, head.version = kSetsVersion, head.head_size = sizeof(head);
+    head.sample_class = u8(sample_class), head.family = HashFamily(), head.rules = rules, head.checksum = 0;
+    std::vector<u8> bytes(sizeof(head));
+    for (size_t d = 0; d < Aot::Sets::kDomains; ++d)
+        for (size_t s = 0; s < kSources; ++s) {
+            const std::vector<u64>& keys = inventory.keys[d][s];
+            head.counts[d][s] = u32(keys.size());
+            const auto* data = reinterpret_cast<const u8*>(keys.data());
+            bytes.insert(bytes.end(), data, data + keys.size() * sizeof(u64));
+        }
+    std::memcpy(bytes.data(), &head, sizeof(head));
+    head.checksum = Checksum(bytes, offsetof(InventoryHead, checksum));
+    std::memcpy(bytes.data(), &head, sizeof(head));
+    return bytes;
+}
+
+FileState DecodeInventory(unsigned sample_class, u64 rules, std::span<u8> bytes, Inventory& out) {
+    Inventory in;
+    if (bytes.size() < sizeof(in.head)) return FileState::Damaged;
+    std::memcpy(&in.head, bytes.data(), sizeof(in.head));
+    u64 size = sizeof(in.head);
+    for (const auto& domain : in.head.counts)
+        for (const u32 count : domain) size += u64(count) * sizeof(u64);
+    if (in.head.magic != kSetsMagic || in.head.version != kSetsVersion || in.head.head_size != sizeof(in.head) || in.head.sample_class != sample_class ||
+        in.head.family != HashFamily() || in.head.reserved || in.head.reserved2 || size != bytes.size() ||
+        in.head.checksum != Checksum(bytes, offsetof(InventoryHead, checksum)))
+        return FileState::Damaged;
+    if (in.head.rules != rules) return FileState::Stale;
+    size_t at = sizeof(in.head);
+    for (size_t d = 0; d < Aot::Sets::kDomains; ++d)
+        for (size_t s = 0; s < kSources; ++s) {
+            std::vector<u64>& keys = in.keys[d][s];
+            keys.resize(in.head.counts[d][s]);
+            if (!keys.empty()) std::memcpy(keys.data(), bytes.data() + at, keys.size() * sizeof(u64));
+            at += keys.size() * sizeof(u64);
+            if (std::ranges::adjacent_find(keys, std::ranges::greater_equal{}) != keys.end()) return FileState::Damaged;
+        }
+    out = std::move(in);
+    return FileState::Valid;
+}
+
+std::filesystem::path InventoryPath(unsigned sample_class) {
+    return ShaderCache::Instance().Directory() / std::format("aot-sets-hash2-{}-s{}.cache", HashFamilyName(), sample_class);
+}
+
+FileState ReadInventory(unsigned sample_class, Inventory& out) {
+    std::vector<u8> bytes;
+    const FileState state = ReadWhole(InventoryPath(sample_class), kInventoryBytesMax, bytes);
+    return state == FileState::Valid ? DecodeInventory(sample_class, InventoryRules(), bytes, out) : state;
+}
+
+// `now` takes over what `last` read when this launch read nothing itself; the demands add up.
+void MergeInventory(Inventory& now, const Inventory& last) {
+    if (now.head.gaps & kNotRead) {
+        now.head = last.head;
+        for (size_t d = 0; d < Aot::Sets::kDomains; ++d)
+            for (const size_t s : {kFromContract, kFromRecipes}) now.keys[d][s] = last.keys[d][s];
+    }
+    for (size_t d = 0; d < Aot::Sets::kDomains; ++d) {
+        std::vector<u64>& demands = now.keys[d][kFromDemands];
+        demands.insert(demands.end(), last.keys[d][kFromDemands].begin(), last.keys[d][kFromDemands].end());
+        SortUnique(demands);
+    }
+}
+
+// M against E, both ascending: |M| = kept + candidates, |E| = kept + absent.
+struct Difference {
+    size_t kept = 0, absent = 0;
+    std::vector<u64> candidates;  // of M, asked for by nothing in E
+};
+Difference Compare(std::span<const u64> m, std::span<const u64> e) {
+    Difference d;
+    for (size_t i = 0, j = 0; i < m.size() || j < e.size();) {
+        if (j == e.size() || (i < m.size() && m[i] < e[j])) d.candidates.push_back(m[i++]);
+        else if (i == m.size() || e[j] < m[i]) ++d.absent, ++j;
+        else ++d.kept, ++i, ++j;
+    }
+    return d;
+}
+
+// E of a domain, by the manifest's keys. A compute key is there under its shader's content; one without a content yet is `pending`.
+struct Known {
+    std::vector<u64> keys;               // ascending
+    std::array<size_t, kSources> from{};  // a key can have several sources
+    size_t pending = 0;
+};
+Known KnownKeys(std::span<const Inventory> classes, Aot::Sets::Domain domain) {
+    const auto content_of = [](u64 key) -> u64 {
+        ShaderCache& cache = ShaderCache::Instance();
+        if (const u64 content = cache.ContentOf(key)) return content;
+        const auto unwritten = cache.Find(key);  // stored by this run, not in the file yet
+        return unwritten ? ShaderCache::ContentHash(unwritten->spirv, unwritten->out_mask) : 0;
+    };
+    Known known;
+    std::vector<u64> pending;
+    for (size_t s = 0; s < kSources; ++s) {
+        std::vector<u64> keys;
+        for (const Inventory& c : classes)
+            for (const u64 key : c.keys[domain][s]) {
+                const u64 k = domain == Aot::Sets::kCompute ? content_of(key) : key;
+                (k ? keys : pending).push_back(k ? k : key);
+            }
+        SortUnique(keys);
+        known.from[s] = keys.size();
+        known.keys.insert(known.keys.end(), keys.begin(), keys.end());
+    }
+    SortUnique(known.keys), SortUnique(pending);
+    known.pending = pending.size();
+    return known;
+}
+
+Inventory launch_inventory;  // of the active class: what this launch read, until then only kNotRead
+std::mutex demands_lock;
+std::array<std::unordered_set<u64>, Aot::Sets::kDomains> demands;
+size_t reported_demands = SIZE_MAX;  // of `demands`, in the last report
+
+// Adds this launch to its class's file, then compares the manifest it loaded with the three classes. A difference over anything less
+// than three whole inventories of the same files and recipes only bounds the candidates.
+void ReportSets() {
+    const unsigned active = Aot::sample_log2;
+    if (active >= kSampleClasses) return;
+    std::array<Inventory, kSampleClasses> classes;
+    std::array<FileState, kSampleClasses> states;
+    {
+        const WriterLock lock({ShaderCache::Instance().Directory(), active, 0, false, false, {}});
+        for (unsigned c = 0; c < kSampleClasses; ++c) states[c] = ReadInventory(c, classes[c]);
+        Inventory now = launch_inventory;
+        {
+            std::scoped_lock l(demands_lock);
+            reported_demands = 0;
+            for (size_t d = 0; d < Aot::Sets::kDomains; ++d) {
+                now.keys[d][kFromDemands].assign(demands[d].begin(), demands[d].end());
+                reported_demands += demands[d].size();
+            }
+        }
+        MergeInventory(now, classes[active]);
+        const std::vector<u8> bytes = EncodeInventory(active, InventoryRules(), now);
+        const bool changed = states[active] != FileState::Valid || bytes != EncodeInventory(active, InventoryRules(), classes[active]);
+        const auto path = InventoryPath(active);
+        if (lock && changed && states[active] != FileState::Unreadable && bytes.size() <= kInventoryBytesMax) {
+            Aot::RemoveStaleTemporaries(path.parent_path(), path.filename().native());
+            Publish(path, bytes);
+        }
+        classes[active] = std::move(now);
+    }
+    std::string partial;
+    const auto lacks = [&](std::string what) { partial += (partial.empty() ? "" : ", ") + what; };
+    if (launch_inventory.head.gaps & kNotRead) lacks("this launch read no contract (cooldown or JIT)");
+    for (unsigned c = 0; c < kSampleClasses; ++c) {
+        const InventoryHead& h = classes[c].head;
+        if (h.gaps & kNotRead) {
+            lacks(std::format("s{} not read", c));
+            continue;
+        }
+        if (h.gaps & kPartialIndex) lacks(std::format("s{} files unread by the parser", c));
+        if (h.gaps & kPartialCatalog) lacks(std::format("s{} catalog incomplete", c));
+        if (h.gaps & kUnconverted) lacks(std::format("s{} {} configurations not derived", c, h.unconverted));
+        if (h.gaps & kUnknownConversion) lacks(std::format("s{} contract of unknown conversion", c));
+        if (!(classes[active].head.gaps & kNotRead) && h.corpus != classes[active].head.corpus) lacks(std::format("s{} of other files or recipes", c));
+        const auto& [graphics, compute] = classes[c].keys;
+        Say("AOT sets: s%u: contract %zu graphics %zu compute, recipes %zu/%zu, demanded %zu/%zu; %u pipelines wait for their PS in the recipes, %u for their programs\n",
+            c, graphics[kFromContract].size(), compute[kFromContract].size(), graphics[kFromRecipes].size(), compute[kFromRecipes].size(),
+            graphics[kFromDemands].size(), compute[kFromDemands].size(), h.gated, h.unbuilt);
+    }
+    const Aot::Sets::Manifest& m = Aot::Sets::manifest;
+    Say("AOT sets: M: %s\n", m.origin.c_str());
+    if (!m.loaded) return Say("AOT sets: no manifest to compare with\n");
+    for (const Aot::Sets::Domain domain : {Aot::Sets::kGraphics, Aot::Sets::kCompute}) {
+        const char* name = domain == Aot::Sets::kGraphics ? "graphics" : "compute";
+        const Known e = KnownKeys(classes, domain);
+        const Difference d = Compare(m.keys[domain], e.keys);
+        std::string open = partial;
+        if (e.pending) open += std::format("{}{} keys without a shader yet", open.empty() ? "" : ", ", e.pending);
+        Say("AOT sets: %s: M %zu = %zu kept + %zu candidates; E %zu = %zu kept + %zu absent (contract %zu, recipes %zu, demanded %zu); %s%s\n", name,
+            m.keys[domain].size(), d.kept, d.candidates.size(), e.keys.size(), d.kept, d.absent, e.from[kFromContract], e.from[kFromRecipes],
+            e.from[kFromDemands], open.empty() ? "conclusive" : "inconclusive, the candidates are an upper bound: ", open.c_str());
+        constexpr size_t kListed = 64, kPerLine = 8;
+        for (size_t k = 0; k < std::min(d.candidates.size(), kListed); k += kPerLine) {
+            std::string line;
+            for (size_t i = k; i < std::min({k + kPerLine, d.candidates.size(), kListed}); ++i) line += std::format(" {:016x}", d.candidates[i]);
+            Say("AOT sets:   %s candidates%s\n", name, line.c_str());
+        }
+    }
+}
+
+// The key the renderer holds a pipeline under: no program where the state has none, this GPU's dynamic states zeroed.
+GraphicsPipelineKey RenderedKey(const DynamicCaps& caps, GraphicsPipelineKey k) {
+    if (!(k.state.flags & FixedPipelineState::kHasPs)) k.ps_key = 0;
+    if (!(k.state.flags & FixedPipelineState::kHasGs)) k.gs_mask = 0;
+    k.state.Canonicalize(caps);
+    return k;
+}
+
+// A derived pipeline as this launch draws it: the scene's sample count, which the contract leaves 0, is this launch's.
+GraphicsPipelineKey SceneKey(const ContractedPipeline& cp) {
+    GraphicsPipelineKey k{cp.vs_key, cp.ps_key, cp.gs_mask, cp.state};
+    if (!k.state.samples) k.state.samples = u8(1u << Aot::sample_log2);
+    return k;
+}
+
 } // namespace
+
+void Aot::Sets::Demand(Domain domain, u64 key) {
+    std::scoped_lock l(demands_lock);
+    demands[domain].insert(key);
+}
+
+void Aot::Sets::Report() {
+    {
+        std::scoped_lock l(demands_lock);
+        if (demands[kGraphics].size() + demands[kCompute].size() == reported_demands) return;
+    }
+    ReportSets();
+}
 
 // Gets every variant the game can ask for into the cache, in this order: the recipes (what the player's runs and the JIT
 // misses of the gameplay met), then the programs of the game's data in the order of the parse (the files sorted by name,
@@ -737,8 +995,9 @@ void Renderer::Impl::AotBuild() {
     const auto rect_variant = [&](const Recipe& r) { return HasClearRectVs() && r.h.stage == u32(Gcn::Stage::Vertex) && r.h.rect; };
 
     Parser::Index index;
+    const auto index_path = cache.Directory() / (PieceHash::UsesAes() ? "wad-hash2-aes.index" : "wad-hash2-xxh.index");
     try {
-        index = Parser::Load(Aot::game_directory, cache.Directory() / (PieceHash::UsesAes() ? "wad-hash2-aes.index" : "wad-hash2-xxh.index"), [&](u32 n) { for (u32 k = 0; k < n; ++k) cache.Queued(); },
+        index = Parser::Load(Aot::game_directory, index_path, [&](u32 n) { for (u32 k = 0; k < n; ++k) cache.Queued(); },
                              [&] { cache.Completed(); });
     } catch (const std::exception& e) {
         Say("AOT: %s\n", e.what());
@@ -948,6 +1207,7 @@ void Renderer::Impl::AotBuild() {
         if (r.h.stage == u8(Gcn::Stage::Compute)) compute_keys.push_back(key);
         if (!rect_variant(r) && (!(r.h.reserved & 0xFFFFu) || blend_interlock) && pending_of(key)) jobs.push_back({r, key, cache.Contains(key), nullptr, {}});
     }
+    const size_t recipe_compute = compute_keys.size();
     for (Job& job : jobs) place(job);
     // Grouped by WAD (each by its first file, in the order the runs met them): the file keeps what a WAD's runs used together.
     std::stable_sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return (a.files.empty() ? ~0u : a.files[0]) < (b.files.empty() ? ~0u : b.files[0]); });
@@ -981,12 +1241,14 @@ void Renderer::Impl::AotBuild() {
     size_t wad_total = 0, embedded_pending = 0;
     Negatives negatives;
     size_t refused_before = 0;
+    bool whole = false, kept = false;  // `contract` is a complete reading; it came from the disk
     // A pending prediction an earlier launch saw the translator refuse. It still counts as a WAD variant, but takes no job, no place
     // in the lazy budget and no part in arming the cooldown. A variant a recipe asks for, or with SPIR-V, is never one.
     const auto refused = [&](const Recipe& r, u64 key) { return !recipe_keys.contains(key) && !cache.Contains(key) && negatives.Contains(key, r.h.stage); };
     if (LoadContract(scope, contract, pair)) {
         Say("AOT: contract of %zu variants read from the cache (%.1f s)\n", contract.variants.size(), seconds());
         negatives = ReadNegatives(scope, pair, contract.variants);
+        whole = kept = true;
         for (Kept& v : contract.variants) {
             note_met(v.recipe, v.key);
             if (v.recipe.h.stage == u8(Gcn::Stage::Compute)) compute_keys.push_back(v.key);
@@ -1054,6 +1316,7 @@ void Renderer::Impl::AotBuild() {
         }
         contract.has_pipelines = need_pl;
         if (complete) pair = PublishPair(scope, contract);
+        whole = complete;
         negatives = ReadNegatives(scope, pair, contract.variants);
         for (Contracted& c : contracts) {
             const u32 file = file_index(c);
@@ -1071,6 +1334,37 @@ void Renderer::Impl::AotBuild() {
         if (pair) Say("AOT: contract of %zu variants kept for the next launches (%.1f s)\n", contract.variants.size(), seconds());
     } catch (const std::exception& e) {
         Say("AOT: catalog: %s\n", e.what());
+    }
+    if (need_pl && Aot::Sets::on) {  // before the lazy cut; the gates and the programs not built yet leave no key out either
+        Inventory last;
+        ReadInventory(scope.sample_class, last);
+        Inventory now;
+        now.head.gaps = whole ? 0 : u32(kPartialCatalog);
+        now.head.pair = pair;
+        if (!kept) now.head.unconverted = Aot::unconverted, now.head.gaps |= Aot::unconverted ? kUnconverted : 0;
+        else if (last.head.pair == pair && !(last.head.gaps & kNotRead)) now.head.unconverted = last.head.unconverted, now.head.gaps |= last.head.gaps & (kUnconverted | kUnknownConversion);
+        else now.head.gaps |= kUnknownConversion;
+        // The parser keeps only the index of a complete reading, its stamp after four words.
+        struct { u32 head[4]; u64 stamp; } on_disk{};
+        OpenFile index_file(index_path, OpenFile::How::Read);
+        if (!index_file || !index_file.ReadFromStart({reinterpret_cast<u8*>(&on_disk), sizeof(on_disk)}) || on_disk.stamp != index.stamp) now.head.gaps |= kPartialIndex;
+        std::vector<u8> recipe_file;
+        ReadWhole(cache.Directory() / std::format("recipes-hash2-{}.bin", HashFamilyName()), kPairBytesMax, recipe_file);
+        const u64 corpus[]{index.stamp, PieceHash::Stable64(recipe_file.data(), recipe_file.size())};
+        now.head.corpus = PieceHash::Stable64(corpus, sizeof(corpus));
+        auto& [graphics, compute] = now.keys;
+        compute[kFromRecipes].assign(compute_keys.begin(), compute_keys.begin() + std::ptrdiff_t(recipe_compute));
+        compute[kFromContract].assign(compute_keys.begin() + std::ptrdiff_t(recipe_compute), compute_keys.end());
+        for (const GraphicsPipelineKey& r : Recipes::Instance().Pipelines(no_srnf, blend_interlock)) graphics[kFromRecipes].push_back(RenderedKey(caps, r).Hash());
+        for (const ContractedPipeline& cp : contract.pipelines) {
+            graphics[kFromContract].push_back(RenderedKey(caps, SceneKey(cp)).Hash());
+            now.head.gated += cp.gate && !met_ps.contains(cp.gate);
+            now.head.unbuilt += (cp.vs_key != kClearRectVsKey && !cache.Contains(cp.vs_key)) || (cp.ps_key && !cache.Contains(cp.ps_key));
+        }
+        for (auto& domain : now.keys)
+            for (std::vector<u64>& keys : domain) SortUnique(keys);
+        launch_inventory = std::move(now);
+        ReportSets();
     }
     const size_t pending = jobs.size();
     const size_t wad_budget = (wad_total + 3) / 4;
@@ -1109,24 +1403,20 @@ void Renderer::Impl::AotBuild() {
         std::vector<PlJob> pl_jobs;
         std::unordered_set<u64> pl_seen;
         // 1: queued; 0: new, its programs not in the cache yet; -1: queued or counted before.
-        auto push_pl = [&](u64 vs_key, u64 ps_key, u64 gs_mask, const FixedPipelineState& raw_state, u32 rank) -> int {
-            const bool has_ps = (raw_state.flags & FixedPipelineState::kHasPs) != 0;
-            GraphicsPipelineKey gk{vs_key, has_ps ? ps_key : 0ull, (raw_state.flags & FixedPipelineState::kHasGs) ? gs_mask : 0ull, raw_state};
-            gk.state.Canonicalize(caps);
+        auto push_pl = [&](const GraphicsPipelineKey& raw, u32 rank) -> int {
+            const bool has_ps = (raw.state.flags & FixedPipelineState::kHasPs) != 0;
+            const GraphicsPipelineKey gk = RenderedKey(caps, raw);
             if (!pl_seen.insert(gk.Hash()).second) return -1;
-            if (!vs_key || (vs_key != kClearRectVsKey && !cache.Contains(vs_key)) || (has_ps && (!ps_key || !cache.Contains(ps_key)))) return 0;
+            if (!gk.vs_key || (gk.vs_key != kClearRectVsKey && !cache.Contains(gk.vs_key)) || (has_ps && (!gk.ps_key || !cache.Contains(gk.ps_key)))) return 0;
             pl_jobs.push_back({gk, rank});
             return 1;
         };
-        for (const GraphicsPipelineKey& r : Recipes::Instance().Pipelines(no_srnf, blend_interlock)) push_pl(r.vs_key, r.ps_key, r.gs_mask, r.state, 0);
-        // The derived pipelines as this launch builds them: one gated on a PS program waits until the recipes meet its code; the
-        // scene's sample count is this launch's.
+        for (const GraphicsPipelineKey& r : Recipes::Instance().Pipelines(no_srnf, blend_interlock)) push_pl(r, 0);
+        // The derived pipelines as this launch builds them: one gated on a PS program waits until the recipes meet its code.
         size_t gated = 0;
         const auto push_derived = [&](const ContractedPipeline& cp, u32 rank) {
             if (cp.gate && !met_ps.contains(cp.gate)) return ++gated, -1;
-            FixedPipelineState st = cp.state;
-            if (!st.samples) st.samples = u8(1u << Aot::sample_log2);
-            return push_pl(cp.vs_key, cp.ps_key, cp.gs_mask, st, rank);
+            return push_pl(SceneKey(cp), rank);
         };
         for (const ContractedPipeline& cp : contract.pipelines)
             if (cp.file == ~0u) push_derived(cp, 0);
