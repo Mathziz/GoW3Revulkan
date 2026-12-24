@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "gpu/shaders/shader_aot.h"
+#include <array>
+#include <bit>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <deque>
-#include <fstream>
 #include <map>
+#include <utility>
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#endif
 #include "main/cpu.h"
 #include "main/host.h"
 #include "gpu/shaders/shader_cache.h"
@@ -49,113 +60,507 @@ struct Kept {
     u64 key, code_start, fetch_start;
     u32 file, paths, code_size, fetch_size;  // file: the parser's files
 };
+struct Contract {
+    std::vector<Kept> variants;
+    std::vector<ContractedPipeline> pipelines;
+    bool has_pipelines = false;  // derived: the shader-object path has none
+};
+
 // "G3CC"; kKeptFormat: the layout below and the variant rules. The kept keys are ProgramKey's: 3, alpha-kill programs keyed
 // apart (an older list would translate them under their old keys).
 constexpr u32 kKeptMagic = 0x43433347, kKeptFormat = 3;
+constexpr u32 kKeptPlMagic = 0x50433347, kKeptPlFormat = 2;  // "G3CP"; 2: ContractedPipeline with its gate
 struct KeptHead { u32 magic, format; u64 stamp; u32 count, reserved; };
 struct KeptFixed { RecipeHead h; u64 key, code_start, fetch_start; u32 file, paths, code_size, fetch_size, fetch_words, reserved; };
 
-// The scene's sample count as the contract sees it: x1 uses single-sampled views, x2/x4 multisampled ones, and the
-// pipelines leave it 0. Switching between x1 and x2/x4 rebuilds the contract for the active sample count.
-u32 SampleClass() { return Aot::sample_log2; }
+// A sample class's contract, both sections in one file: contract-pair-hash2-<aes|xxh>-s<class>-<a|b>.cache. A write goes to the bank
+// the launch does not use, so the last whole generation outlives any failure.
+constexpr u32 kPairMagic = 0x504B3347;  // "G3KP"
+constexpr u16 kPairVersion = 1, kPairHasPipelines = 1u << 0;
+constexpr u64 kPairBytesMax = 64ull << 20;
+constexpr u32 kSectionItemsMax = 262144;
+constexpr unsigned kSampleClasses = 3;  // log2 of the scene's sample count: x1, x2, x4
+constexpr unsigned kBanks = 2;
+struct PairHead {
+    u32 magic;
+    u16 version, head_size;
+    u8 sample_class, family;
+    u16 flags;
+    u32 reserved;
+    u64 stamp_v, stamp_p;    // KeptStamp of the variants and of the pipelines (0: no pipelines)
+    u64 bytes_v, bytes_p;    // each section with its KeptHead, in this order
+    u64 generation;
+    u64 checksum;            // Checksum of the whole file
+};
+static_assert(std::endian::native == std::endian::little);
+static_assert(sizeof(RecipeHead) == 200 && sizeof(KeptHead) == 24 && sizeof(KeptFixed) == 248);
+static_assert(sizeof(PairHead) == 64 && offsetof(PairHead, flags) == 10 && offsetof(PairHead, stamp_v) == 16 && offsetof(PairHead, bytes_v) == 32 &&
+              offsetof(PairHead, generation) == 48 && offsetof(PairHead, checksum) == 56);
+
+u8 HashFamily() { return PieceHash::UsesAes() ? 1 : 2; }
+const char* HashFamilyName() { return PieceHash::UsesAes() ? "aes" : "xxh"; }
+
+// What this launch checks a kept contract against.
+struct ContractScope {
+    std::filesystem::path directory;
+    unsigned sample_class;  // x1 uses single-sampled views, x2/x4 multisampled ones; the pipelines leave the scene's count 0
+    u64 files_stamp;        // Parser::Index::stamp
+    bool no_srnf, need_pipelines;
+    std::vector<u64> file_sizes;  // of the parser's files
+};
 
 // `version`: of the rules the kept list comes from (kKeptFormat, kAotPipelineVersion); its keys follow kAotCacheVersion.
-u64 KeptStamp(u64 files_stamp, bool no_storage_read_nofmt, u32 version) {
-    const u64 parts[]{files_stamp, SampleClass(), kAotCacheVersion, version};
+u64 KeptStamp(const ContractScope& scope, unsigned sample_class, u32 version) {
+    const u64 parts[]{scope.files_stamp, sample_class, kAotCacheVersion, version};
     const u64 h = PieceHash::Stable64(parts, sizeof(parts));
-    return no_storage_read_nofmt ? (h ^ 0x53544F524E4F5244ull) : h;
+    return scope.no_srnf ? (h ^ 0x53544F524E4F5244ull) : h;
 }
 
-bool LoadKept(const std::filesystem::path& path, u64 stamp, std::vector<Kept>& out) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return false;
-    std::vector<u8> bytes(size_t(in.tellg()));
-    in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) return false;
+// Stable64 of `bytes` with the 8 of the checksum itself, at `at`, as zeros.
+u64 Checksum(std::span<u8> bytes, size_t at) {
+    u64 stored;
+    std::memcpy(&stored, bytes.data() + at, sizeof(stored));
+    std::memset(bytes.data() + at, 0, sizeof(stored));
+    const u64 h = PieceHash::Stable64(bytes.data(), bytes.size());
+    std::memcpy(bytes.data() + at, &stored, sizeof(stored));
+    return h;
+}
+
+// A file this process holds open: a writer's lock and its exclusive temporary end with the handle.
+class OpenFile {
+public:
+    // CreateNew fails when anything has the name, a link included; Lock has one holder at a time and never waits.
+    enum class How : u8 { Read, CreateNew, Lock };
+    OpenFile(const std::filesystem::path& path, How how) {
+#ifdef _WIN32
+        const DWORD access = how == How::Read ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE;
+        const DWORD share = how == How::Read ? FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : 0;
+        const DWORD create = how == How::Read ? OPEN_EXISTING : how == How::CreateNew ? CREATE_NEW : OPEN_ALWAYS;
+        file = CreateFileW(path.c_str(), access, share, nullptr, create, how == How::Read ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+#else
+        const int flags = how == How::Read ? O_RDONLY : how == How::CreateNew ? O_RDWR | O_CREAT | O_EXCL : O_RDWR | O_CREAT | O_NOFOLLOW;
+        file = open(path.c_str(), flags | O_CLOEXEC, 0644);
+        if (how == How::Lock && file != kNone && flock(file, LOCK_EX | LOCK_NB) != 0) {
+            const int error = errno;
+            Close();
+            errno = error;
+        }
+#endif
+    }
+    OpenFile(const OpenFile&) = delete;
+    OpenFile& operator=(const OpenFile&) = delete;
+    ~OpenFile() { Close(); }
+    explicit operator bool() const { return file != kNone; }
+    // After a failed open: there is no such file.
+    static bool WasMissing() {
+#ifdef _WIN32
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+#else
+        return errno == ENOENT;
+#endif
+    }
+    std::int64_t Size() const {  // negative: unknown
+#ifdef _WIN32
+        LARGE_INTEGER size{};
+        return GetFileSizeEx(file, &size) ? size.QuadPart : -1;
+#else
+        struct stat info{};
+        return fstat(file, &info) == 0 && S_ISREG(info.st_mode) ? std::int64_t(info.st_size) : -1;
+#endif
+    }
+    bool ReadFromStart(std::span<u8> out) {
+#ifdef _WIN32
+        if (!SetFilePointerEx(file, {}, nullptr, FILE_BEGIN)) return false;
+        for (size_t done = 0; done < out.size();) {
+            DWORD got = 0;
+            if (!ReadFile(file, out.data() + done, DWORD(std::min<size_t>(out.size() - done, kPiece)), &got, nullptr) || !got) return false;
+            done += got;
+        }
+#else
+        if (lseek(file, 0, SEEK_SET) != 0) return false;
+        for (size_t done = 0; done < out.size();) {
+            const ssize_t got = read(file, out.data() + done, std::min<size_t>(out.size() - done, kPiece));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) return false;
+            done += size_t(got);
+        }
+#endif
+        return true;
+    }
+    bool Write(std::span<const u8> bytes) {
+        for (size_t done = 0; done < bytes.size();) {
+#ifdef _WIN32
+            const DWORD want = DWORD(std::min<size_t>(bytes.size() - done, kPiece));
+            DWORD wrote = 0;
+            if (!WriteFile(file, bytes.data() + done, want, &wrote, nullptr) || wrote != want) return false;
+            done += wrote;
+#else
+            const ssize_t wrote = write(file, bytes.data() + done, std::min<size_t>(bytes.size() - done, kPiece));
+            if (wrote < 0 && errno == EINTR) continue;
+            if (wrote <= 0) return false;
+            done += size_t(wrote);
+#endif
+        }
+        return true;
+    }
+    bool Flush() {
+#ifdef _WIN32
+        return FlushFileBuffers(file);
+#else
+        return fsync(file) == 0;
+#endif
+    }
+    bool Close() {
+        if (file == kNone) return true;
+#ifdef _WIN32
+        return CloseHandle(std::exchange(file, kNone));
+#else
+        return close(std::exchange(file, kNone)) == 0;
+#endif
+    }
+
+private:
+    static constexpr size_t kPiece = size_t(1) << 30;
+#ifdef _WIN32
+    static inline const HANDLE kNone = INVALID_HANDLE_VALUE;
+    HANDLE file = kNone;
+#else
+    static constexpr int kNone = -1;
+    int file = kNone;
+#endif
+};
+
+// Stale: whole, but made from other game files, versions or GPU features, or without the pipelines this path needs.
+enum class FileState : u8 { Absent, Unreadable, Damaged, Stale, Valid };
+
+// The whole file, when it is at most `most` bytes (a longer one is no file of this build: nothing is allocated for it).
+FileState ReadWhole(const std::filesystem::path& path, u64 most, std::vector<u8>& out) {
+    OpenFile file(path, OpenFile::How::Read);
+    if (!file && OpenFile::WasMissing()) return FileState::Absent;
+    const std::int64_t size = file ? file.Size() : -1;
+    if (size >= 0 && u64(size) > most) return FileState::Damaged;
+    if (size >= 0) {
+        out.resize(size_t(size));
+        if (file.ReadFromStart(out)) return FileState::Valid;
+    }
+    Say("AOT: %s: %s\n", path.filename().string().c_str(), Gow3::HostError("Read").c_str());
+    return FileState::Unreadable;
+}
+
+// Puts `bytes` at `path`, whole and on the disk: written to an exclusive temporary beside it, read back, then moved over it once.
+// False: what was there is still there (only a directory that would not sync leaves the new file in place, its durability unknown).
+bool Publish(const std::filesystem::path& path, std::span<const u8> bytes) {
+    auto temporary = path;
+    temporary += std::format(".{}.tmp", Gow3::ProcessId());
+    const std::string name = path.filename().string();
+    const auto failed = [&](const char* step) { return Say("AOT: %s not written: %s\n", name.c_str(), Gow3::HostError(step).c_str()), false; };
+    OpenFile file(temporary, OpenFile::How::CreateNew);
+    if (!file) return failed("Create");
+    std::vector<u8> back(bytes.size());
+    const char* step = !file.Write(bytes)                                              ? "Write"
+                       : !file.Flush()                                                 ? "Flush"
+                       : !file.ReadFromStart(back) || !std::ranges::equal(back, bytes) ? "Read back"
+                       : !file.Close()                                                 ? "Close"
+                       : !Gow3::ReplaceFile(temporary, path)                           ? "Replace"
+                                                                                       : nullptr;
+    if (step) {
+        failed(step);
+        file.Close();
+        std::error_code ec;
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#ifndef _WIN32
+    const int directory = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool synced = directory >= 0 && fsync(directory) == 0;
+    if (!synced) failed("Sync the directory");
+    if (directory >= 0) close(directory);
+    return synced;
+#else
+    return true;
+#endif
+}
+
+// One writer at a time per hash family and sample class: the mutex between threads, the file (which stays) between processes.
+// Nobody waits: who finds it taken leaves the write to a later launch.
+class WriterLock {
+public:
+    explicit WriterLock(const ContractScope& scope) {
+        const auto path = scope.directory / std::format("contract-hash2-{}-s{}.lock", HashFamilyName(), scope.sample_class);
+        if (thread) process.emplace(path, OpenFile::How::Lock);
+        if (!*this) Say("AOT: contract s%u: not locked, left for a later launch: %s\n", scope.sample_class, thread ? Gow3::HostError("Lock").c_str() : "another thread writes");
+    }
+    explicit operator bool() const { return process && *process; }
+
+private:
+    static inline std::mutex threads;
+    std::unique_lock<std::mutex> thread{threads, std::try_to_lock};
+    std::optional<OpenFile> process;
+};
+
+bool Inside(u64 start, u64 size, u64 file_size) { return start <= file_size && size <= file_size - start && size % sizeof(u32) == 0; }
+
+bool ValidVariant(const ContractScope& scope, const KeptFixed& f, const Recipe& r) {
+    const RecipeHead& h = r.h;
+    constexpr u32 kInterlockBits = 0x1FF, kNoSrnfBit = 1u << 16;  // RecipeHead::reserved: Input::blend_interlock and Recipe::Adapt's bit
+    if (h.stage > u8(Gcn::Stage::Compute) || h.rect > 1 || (h.reserved & ~(kInterlockBits | kNoSrnfBit)) || ((h.reserved & kNoSrnfBit) != 0) != scope.no_srnf ||
+        std::ranges::any_of(h.mrt_class, [](u8 c) { return c > u8(Gcn::Class::Sint); }))
+        return false;
+    if (f.reserved || f.paths >> kContractPaths || f.file >= scope.file_sizes.size()) return false;
+    const u64 file_size = scope.file_sizes[f.file];
+    if (!f.code_size || !Inside(f.code_start, f.code_size, file_size)) return false;
+    // A fetch shader is the engine's (its words are in the recipe) or the file's own, and only a vertex program has one.
+    if (f.fetch_size ? !r.fetch.empty() || !Inside(f.fetch_start, f.fetch_size, file_size) : f.fetch_start != 0) return false;
+    const bool fetch = f.fetch_size || !r.fetch.empty();
+    if (fetch != (h.fetch_hash != 0) || (fetch && h.stage != u8(Gcn::Stage::Vertex))) return false;
+    return std::ranges::all_of(r.spec, [](u64 w) {
+        const Gcn::SlotSpec s = Gcn::Unpack(w);
+        return s.dim <= Gcn::Dim::D2MsArray && s.cls <= Gcn::Class::Sint && Gcn::Pack(s) == w;
+    }) && r.Key() == f.key;
+}
+
+// The section's items, all of them valid, or false. Counts and lengths are checked against the bytes there are before any of them is used.
+bool DecodeVariants(const ContractScope& scope, std::span<const u8> bytes, std::vector<Kept>& out) {
     KeptHead head;
     if (bytes.size() < sizeof(head)) return false;
     std::memcpy(&head, bytes.data(), sizeof(head));
-    if (head.magic != kKeptMagic || head.format != kKeptFormat || head.stamp != stamp) return false;
-    size_t at = sizeof(head);
-    out.reserve(head.count);
+    bytes = bytes.subspan(sizeof(head));
+    if (head.magic != kKeptMagic || head.format != kKeptFormat || head.stamp != KeptStamp(scope, scope.sample_class, kKeptFormat) || head.reserved ||
+        head.count > kSectionItemsMax || bytes.size() < u64(head.count) * sizeof(KeptFixed))
+        return false;
+    std::vector<Kept> list;
+    list.reserve(head.count);
+    std::unordered_set<u64> keys;
+    keys.reserve(head.count);
     for (u32 k = 0; k < head.count; ++k) {
         KeptFixed fixed;
-        if (bytes.size() - at < sizeof(fixed)) return out.clear(), false;
-        std::memcpy(&fixed, bytes.data() + at, sizeof(fixed));
-        at += sizeof(fixed);
-        const size_t spec_bytes = fixed.h.nspec * 8ull, fetch_bytes = fixed.fetch_words * 4ull;
-        if (bytes.size() - at < spec_bytes + fetch_bytes) return out.clear(), false;
-        Kept& v = out.emplace_back();
+        if (bytes.size() < sizeof(fixed)) return false;
+        std::memcpy(&fixed, bytes.data(), sizeof(fixed));
+        bytes = bytes.subspan(sizeof(fixed));
+        const u64 spec_bytes = fixed.h.nspec * 8ull, fetch_bytes = fixed.fetch_words * 4ull;
+        if (bytes.size() < spec_bytes + fetch_bytes) return false;
+        Kept& v = list.emplace_back();
         v.recipe.h = fixed.h;
         v.recipe.spec.resize(fixed.h.nspec), v.recipe.fetch.resize(fixed.fetch_words);
-        std::memcpy(v.recipe.spec.data(), bytes.data() + at, spec_bytes);
-        std::memcpy(v.recipe.fetch.data(), bytes.data() + at + spec_bytes, fetch_bytes);
-        at += spec_bytes + fetch_bytes;
+        if (spec_bytes) std::memcpy(v.recipe.spec.data(), bytes.data(), spec_bytes);
+        if (fetch_bytes) std::memcpy(v.recipe.fetch.data(), bytes.data() + spec_bytes, fetch_bytes);
+        bytes = bytes.subspan(spec_bytes + fetch_bytes);
         v.key = fixed.key, v.code_start = fixed.code_start, v.fetch_start = fixed.fetch_start;
         v.file = fixed.file, v.paths = fixed.paths, v.code_size = fixed.code_size, v.fetch_size = fixed.fetch_size;
+        if (!ValidVariant(scope, fixed, v.recipe) || !keys.insert(v.key).second) return false;
     }
-    return at == bytes.size() || (out.clear(), false);
-}
-
-void SaveKept(const std::filesystem::path& path, u64 stamp, const std::vector<Kept>& list) {
-    std::vector<u8> bytes;
-    const auto append = [&](const void* data, size_t size) { bytes.insert(bytes.end(), static_cast<const u8*>(data), static_cast<const u8*>(data) + size); };
-    const KeptHead head{kKeptMagic, kKeptFormat, stamp, u32(list.size()), 0};
-    append(&head, sizeof(head));
-    for (const Kept& v : list) {
-        KeptFixed fixed{};
-        fixed.h = v.recipe.h, fixed.key = v.key, fixed.code_start = v.code_start, fixed.fetch_start = v.fetch_start;
-        fixed.file = v.file, fixed.paths = v.paths, fixed.code_size = v.code_size, fixed.fetch_size = v.fetch_size, fixed.fetch_words = u32(v.recipe.fetch.size());
-        append(&fixed, sizeof(fixed)), append(v.recipe.spec.data(), v.recipe.spec.size() * 8), append(v.recipe.fetch.data(), v.recipe.fetch.size() * 4);
-    }
-    auto temporary = path;
-    temporary += ".tmp";  // written whole, then put in place: a launch closed in the middle leaves no half file
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()))) return;
-    }
-    std::error_code ec;
-    std::filesystem::rename(temporary, path, ec);
-}
-
-constexpr u32 kKeptPlMagic = 0x50433347, kKeptPlFormat = 2;  // "G3CP"; 2: ContractedPipeline with its gate
-struct KeptPlHead { u32 magic, format; u64 stamp; u32 count, reserved; };
-
-bool LoadKeptPipelines(const std::filesystem::path& path, u64 stamp, std::vector<ContractedPipeline>& out) {
-    out.clear();
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return false;
-    const auto size = in.tellg();
-    if (size < std::streamoff(sizeof(KeptPlHead))) return false;
-    in.seekg(0);
-    KeptPlHead head{};
-    if (!in.read(reinterpret_cast<char*>(&head), sizeof(head))) return false;
-    if (head.magic != kKeptPlMagic || head.format != kKeptPlFormat || head.stamp != stamp) return false;
-    const size_t body = size_t(head.count) * sizeof(ContractedPipeline);
-    if (size_t(size) != sizeof(head) + body) return false;
-    out.resize(head.count);
-    if (body && !in.read(reinterpret_cast<char*>(out.data()), std::streamsize(body))) return out.clear(), false;
+    if (!bytes.empty()) return false;
+    out = std::move(list);
     return true;
 }
 
-void SaveKeptPipelines(const std::filesystem::path& path, u64 stamp, const std::vector<ContractedPipeline>& list) {
-    const KeptPlHead head{kKeptPlMagic, kKeptPlFormat, stamp, u32(list.size()), 0};
-    auto temporary = path;
-    temporary += ".tmp";
-    std::error_code ec;
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char*>(&head), sizeof(head));
-        if (!list.empty()) out.write(reinterpret_cast<const char*>(list.data()), std::streamsize(list.size() * sizeof(ContractedPipeline)));
-        out.flush();
-        if (!out.good()) {
-            out.close();
-            std::filesystem::remove(temporary, ec);
-            return;
+bool ValidPipeline(const ContractedPipeline& p, const std::unordered_map<u64, u8>& stages, size_t files) {
+    const FixedPipelineState& s = p.state;
+    const auto is = [&](u64 key, Gcn::Stage stage) { const auto it = stages.find(key); return it != stages.end() && it->second == u8(stage); };
+    constexpr u8 kFlags = FixedPipelineState::kNegOne | FixedPipelineState::kDepthClamp | FixedPipelineState::kAlphaToCoverage | FixedPipelineState::kHasPs |
+                          FixedPipelineState::kHasGs;
+    constexpr u32 kAttachments = u32(std::size(s.blend));
+    if (p.vs_key != kClearRectVsKey && !is(p.vs_key, Gcn::Stage::Vertex)) return false;
+    if (((s.flags & FixedPipelineState::kHasPs) != 0) != (p.ps_key != 0) || (p.ps_key && !is(p.ps_key, Gcn::Stage::Pixel))) return false;
+    if (((s.flags & FixedPipelineState::kHasGs) != 0) != (p.gs_mask != 0) || (s.flags & ~kFlags)) return false;
+    // The catalog's index, not the parser's: the parser also counts the EBOOT and the .bak files, so its count only bounds it.
+    if (p.pad || (p.file != ~0u && u64(p.file) + 1 >= files)) return false;
+    if (s.color_count > kAttachments || s.samples > 64 || (s.samples & (s.samples - 1)) || s.topology_class > 2 || s.pad[0] || s.pad[1] ||
+        (s.square_color_mask | s.square_alpha_mask) >> s.color_count)
+        return false;
+    const auto known = [](VkFormat f) { return f >= VK_FORMAT_UNDEFINED && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK; };
+    if (!known(s.depth_format) || !known(s.stencil_format)) return false;
+    for (u32 k = 0; k < kAttachments; ++k) {
+        const FixedAttachmentBlend& b = s.blend[k];
+        if (k >= s.color_count) {
+            if (s.color_formats[k] != VK_FORMAT_UNDEFINED || b != FixedAttachmentBlend{}) return false;
+            continue;
         }
+        if (!known(s.color_formats[k]) || b.blend_enable > 1 || b.write_mask > 0xF || b.color_op > VK_BLEND_OP_MAX || b.alpha_op > VK_BLEND_OP_MAX ||
+            std::max({b.src_color, b.dst_color, b.src_alpha, b.dst_alpha}) > VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA)
+            return false;
     }
-    std::filesystem::rename(temporary, path, ec);
-    if (ec) std::filesystem::remove(temporary, ec);
+    return true;
+}
+
+// The pipelines of `variants`: one over a program the other section does not have rejects them all.
+bool DecodePipelines(const ContractScope& scope, std::span<const u8> bytes, const std::vector<Kept>& variants, std::vector<ContractedPipeline>& out) {
+    KeptHead head;
+    if (bytes.size() < sizeof(head)) return false;
+    std::memcpy(&head, bytes.data(), sizeof(head));
+    if (head.magic != kKeptPlMagic || head.format != kKeptPlFormat || head.stamp != KeptStamp(scope, scope.sample_class, kAotPipelineVersion) || head.reserved ||
+        head.count > kSectionItemsMax || bytes.size() != sizeof(head) + u64(head.count) * sizeof(ContractedPipeline))
+        return false;
+    std::vector<ContractedPipeline> list(head.count);
+    if (!list.empty()) std::memcpy(list.data(), bytes.data() + sizeof(head), list.size() * sizeof(ContractedPipeline));
+    std::unordered_map<u64, u8> stages;
+    stages.reserve(variants.size());
+    for (const Kept& v : variants) stages.emplace(v.key, v.recipe.h.stage);
+    if (!std::ranges::all_of(list, [&](const ContractedPipeline& p) { return ValidPipeline(p, stages, scope.file_sizes.size()); })) return false;
+    out = std::move(list);
+    return true;
+}
+
+// Empty when the contract is past a limit: it is used whole by this launch and not kept.
+std::vector<u8> EncodePair(const ContractScope& scope, u64 generation, const Contract& contract) {
+    PairHead head{kPairMagic, kPairVersion, sizeof(PairHead), u8(scope.sample_class), HashFamily(), 0, 0, KeptStamp(scope, scope.sample_class, kKeptFormat), 0, sizeof(KeptHead), 0,
+                  generation, 0};
+    for (const Kept& v : contract.variants) head.bytes_v += sizeof(KeptFixed) + v.recipe.spec.size() * sizeof(u64) + v.recipe.fetch.size() * sizeof(u32);
+    if (contract.has_pipelines) {
+        head.flags = kPairHasPipelines, head.stamp_p = KeptStamp(scope, scope.sample_class, kAotPipelineVersion);
+        head.bytes_p = sizeof(KeptHead) + contract.pipelines.size() * sizeof(ContractedPipeline);
+    }
+    const u64 size = sizeof(head) + head.bytes_v + head.bytes_p;
+    if (contract.variants.size() > kSectionItemsMax || contract.pipelines.size() > kSectionItemsMax || size > kPairBytesMax) return {};
+    std::vector<u8> bytes;
+    bytes.reserve(size_t(size));
+    const auto append = [&](const void* data, size_t n) { bytes.insert(bytes.end(), static_cast<const u8*>(data), static_cast<const u8*>(data) + n); };
+    append(&head, sizeof(head));
+    const KeptHead variants{kKeptMagic, kKeptFormat, head.stamp_v, u32(contract.variants.size()), 0};
+    append(&variants, sizeof(variants));
+    for (const Kept& v : contract.variants) {
+        KeptFixed fixed{};
+        fixed.h = v.recipe.h, fixed.key = v.key, fixed.code_start = v.code_start, fixed.fetch_start = v.fetch_start;
+        fixed.file = v.file, fixed.paths = v.paths, fixed.code_size = v.code_size, fixed.fetch_size = v.fetch_size, fixed.fetch_words = u32(v.recipe.fetch.size());
+        append(&fixed, sizeof(fixed)), append(v.recipe.spec.data(), v.recipe.spec.size() * sizeof(u64)), append(v.recipe.fetch.data(), v.recipe.fetch.size() * sizeof(u32));
+    }
+    if (contract.has_pipelines) {
+        const KeptHead pipelines{kKeptPlMagic, kKeptPlFormat, head.stamp_p, u32(contract.pipelines.size()), 0};
+        append(&pipelines, sizeof(pipelines)), append(contract.pipelines.data(), contract.pipelines.size() * sizeof(ContractedPipeline));
+    }
+    const u64 checksum = Checksum(bytes, offsetof(PairHead, checksum));
+    std::memcpy(bytes.data() + offsetof(PairHead, checksum), &checksum, sizeof(checksum));
+    return bytes;
+}
+
+struct Bank {
+    FileState state = FileState::Absent;
+    u64 generation = 0, checksum = 0;  // set once the file is whole, whatever it was made from
+    Contract contract;                 // Valid only
+};
+
+Bank DecodePair(const ContractScope& scope, std::span<u8> bytes) {
+    Bank bank{FileState::Damaged};
+    PairHead head;
+    if (bytes.size() < sizeof(head)) return bank;
+    std::memcpy(&head, bytes.data(), sizeof(head));
+    const bool paired = head.flags & kPairHasPipelines;
+    if (head.magic != kPairMagic || head.version != kPairVersion || head.head_size != sizeof(head) || head.sample_class != scope.sample_class ||
+        head.family != HashFamily() || (head.flags & ~kPairHasPipelines) || head.reserved || !head.generation || head.bytes_v > kPairBytesMax ||
+        head.bytes_p > kPairBytesMax || sizeof(head) + head.bytes_v + head.bytes_p != bytes.size() || (!paired && (head.bytes_p || head.stamp_p)) ||
+        head.checksum != Checksum(bytes, offsetof(PairHead, checksum)))
+        return bank;
+    bank.generation = head.generation, bank.checksum = head.checksum;
+    const std::span<const u8> variants = bytes.subspan(sizeof(head), size_t(head.bytes_v)), pipelines = bytes.subspan(sizeof(head) + size_t(head.bytes_v));
+    const bool pipelines_current = paired && head.stamp_p == KeptStamp(scope, scope.sample_class, kAotPipelineVersion);
+    if (head.stamp_v != KeptStamp(scope, scope.sample_class, kKeptFormat) || (scope.need_pipelines && !pipelines_current)) {
+        bank.state = FileState::Stale;
+        return bank;
+    }
+    Contract contract;
+    if (!DecodeVariants(scope, variants, contract.variants)) return bank;
+    contract.has_pipelines = pipelines_current && DecodePipelines(scope, pipelines, contract.variants, contract.pipelines);
+    if (scope.need_pipelines && !contract.has_pipelines) return bank;
+    bank.state = FileState::Valid, bank.contract = std::move(contract);
+    return bank;
+}
+
+std::filesystem::path BankPath(const ContractScope& scope, unsigned bank) {
+    return scope.directory / std::format("contract-pair-hash2-{}-s{}-{}.cache", HashFamilyName(), scope.sample_class, "ab"[bank]);
+}
+
+using Banks = std::array<Bank, kBanks>;
+Banks ReadBanks(const ContractScope& scope) {
+    Banks banks;
+    for (unsigned k = 0; k < kBanks; ++k) {
+        std::vector<u8> bytes;
+        const FileState read = ReadWhole(BankPath(scope, k), kPairBytesMax, bytes);
+        if (read == FileState::Valid) banks[k] = DecodePair(scope, bytes);
+        else banks[k].state = read;
+        if (banks[k].state == FileState::Damaged) Say("AOT: %s is damaged, not used\n", BankPath(scope, k).filename().string().c_str());
+    }
+    return banks;
+}
+
+// The bank in use: the valid one, of two the later generation. Two contents under one generation come from no writer that held the
+// lock: neither is trusted.
+std::optional<unsigned> CurrentBank(const Banks& banks) {
+    const bool a = banks[0].state == FileState::Valid, b = banks[1].state == FileState::Valid;
+    if (a && b && banks[0].generation == banks[1].generation && banks[0].checksum != banks[1].checksum) return {};
+    if (a && b) return banks[1].generation > banks[0].generation ? 1 : 0;
+    return a ? std::optional(0u) : b ? std::optional(1u) : std::nullopt;
+}
+
+// Puts `contract` in the bank no launch would use; returns the checksum of the pair on the disk that holds it (0: none).
+u64 PublishPair(const ContractScope& scope, const Contract& contract) {
+    if (scope.sample_class >= kSampleClasses) return 0;
+    const WriterLock lock(scope);
+    if (!lock) return 0;
+    const Banks banks = ReadBanks(scope);  // again: another process may have written since this launch looked
+    if (const auto current = CurrentBank(banks)) {
+        const std::vector<u8> same = EncodePair(scope, banks[*current].generation, contract);
+        PairHead head{};
+        if (!same.empty()) std::memcpy(&head, same.data(), sizeof(head));
+        return head.checksum == banks[*current].checksum ? head.checksum : 0;
+    }
+    if (std::ranges::any_of(banks, [](const Bank& b) { return b.state == FileState::Unreadable; })) return 0;  // its generation is unknown
+    const u64 last = std::max(banks[0].generation, banks[1].generation);
+    if (last == std::numeric_limits<u64>::max()) return Say("AOT: contract s%u: no generation left, not kept\n", scope.sample_class), 0;
+    // A bank without a whole file first, else the older generation: the last whole one stays.
+    const auto worth = [&](unsigned k) { return std::pair(banks[k].state >= FileState::Stale, banks[k].generation); };
+    const unsigned bank = worth(1) < worth(0) ? 1 : 0;
+    std::vector<u8> bytes = EncodePair(scope, last + 1, contract);
+    if (bytes.empty()) return Say("AOT: contract s%u: past the size a file may have, not kept\n", scope.sample_class), 0;
+    const Bank check = DecodePair(scope, bytes);
+    if (check.state != FileState::Valid) return Say("AOT: contract s%u: would not be read back, not kept\n", scope.sample_class), 0;
+    for (unsigned k = 0; k < kBanks; ++k) Aot::RemoveStaleTemporaries(scope.directory, BankPath(scope, k).filename().native());
+    const auto path = BankPath(scope, bank);
+    if (!Publish(path, bytes)) return 0;
+    Say("AOT: contract s%u: generation %llu kept in %s (%.1f MB)\n", scope.sample_class, static_cast<unsigned long long>(check.generation),
+        path.filename().string().c_str(), bytes.size() / 1048576.0);
+    return check.checksum;
+}
+
+// The two files of the builds before the pair, one per section and shared by the classes. Their stamps tell the class: both must be
+// this launch's. Nothing writes or removes them, so the class they hold is still there when its turn comes.
+bool ReadLegacy(const ContractScope& scope, Contract& out) {
+    const auto read = [&](const char* name, u32 version, std::vector<u8>& bytes) -> std::optional<unsigned> {
+        KeptHead head;
+        if (ReadWhole(scope.directory / std::format("{}-{}.cache", name, HashFamilyName()), kPairBytesMax, bytes) != FileState::Valid || bytes.size() < sizeof(head)) return {};
+        std::memcpy(&head, bytes.data(), sizeof(head));
+        std::optional<unsigned> found;
+        for (unsigned c = 0; c < kSampleClasses; ++c)
+            if (head.stamp == KeptStamp(scope, c, version)) {
+                if (found) return {};
+                found = c;
+            }
+        return found;
+    };
+    std::vector<u8> variants, pipelines;
+    const std::optional<unsigned> sample_class = read("contract-hash2", kKeptFormat, variants);
+    if (!sample_class) return false;
+    if (*sample_class != scope.sample_class) return Say("AOT: the older contract file is of s%u, left as it is\n", *sample_class), false;
+    Contract contract;
+    if (!DecodeVariants(scope, variants, contract.variants)) return false;
+    contract.has_pipelines = read("pipeline-contract-hash2", kAotPipelineVersion, pipelines) == sample_class &&
+                             DecodePipelines(scope, pipelines, contract.variants, contract.pipelines);
+    if (scope.need_pipelines && !contract.has_pipelines) return false;
+    out = std::move(contract);
+    return true;
+}
+
+// This launch's contract as an earlier one kept it. `pair`: the checksum of the pair on the disk that holds it (0: none).
+bool LoadContract(const ContractScope& scope, Contract& out, u64& pair) {
+    if (scope.sample_class >= kSampleClasses) return false;
+    Banks banks = ReadBanks(scope);
+    if (const auto current = CurrentBank(banks)) {
+        out = std::move(banks[*current].contract), pair = banks[*current].checksum;
+        return true;
+    }
+    if (!ReadLegacy(scope, out)) return false;
+    pair = PublishPair(scope, out);
+    return true;
 }
 
 } // namespace
@@ -208,6 +613,7 @@ void Renderer::Impl::AotBuild() {
     std::vector<std::unique_ptr<Parser::Mapping>> maps(index.files.size());
     std::mutex lock;  // maps, wad_keys, reasons
     const auto source = [&](u32 file) -> const Parser::Mapping* {
+        if (file >= maps.size()) return nullptr;
         std::scoped_lock l(lock);
         if (!maps[file]) {
             maps[file] = std::make_unique<Parser::Mapping>();
@@ -273,7 +679,8 @@ void Renderer::Impl::AotBuild() {
             return true;
         }
         const Parser::Mapping* map = job.prog ? source(job.prog->file) : nullptr;
-        if (!map) return false;
+        // The spans come from a file (the index, a kept contract): checked against the mapping in hand before any copy.
+        if (!map || !job.prog->size || !Inside(job.prog->start, job.prog->size, map->size) || !Inside(job.prog->fetch_start, job.prog->fetch_size, map->size)) return false;
         code.resize(job.prog->size / 4);
         std::memcpy(code.data(), map->data + job.prog->start, code.size() * 4);
         if (!job.recipe.fetch.empty()) {
@@ -410,16 +817,19 @@ void Renderer::Impl::AotBuild() {
     jobs.clear();
     Aot::SetPhase(Aot::Phase::Catalog);
     const bool need_pl = caps.path != ShaderPath::Objects;
-    const auto kept_path = cache.Directory() / (PieceHash::UsesAes() ? "contract-hash2-aes.cache" : "contract-hash2-xxh.cache");
-    const auto kept_pl_path = cache.Directory() / (PieceHash::UsesAes() ? "pipeline-contract-hash2-aes.cache" : "pipeline-contract-hash2-xxh.cache");
-    const u64 kept_stamp = KeptStamp(index.stamp, no_srnf, kKeptFormat), kept_pl_stamp = KeptStamp(index.stamp, no_srnf, kAotPipelineVersion);
-    std::vector<Kept> kept;
-    std::vector<ContractedPipeline> kept_pipelines;
+    ContractScope scope{cache.Directory(), Aot::sample_log2, index.stamp, no_srnf, need_pl, {}};
+    for (const std::string& file : index.files) {
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(Aot::game_directory / file, ec);
+        scope.file_sizes.push_back(ec ? 0 : size);
+    }
+    Contract contract;
+    u64 pair = 0;  // checksum of the pair on the disk that holds `contract` (0: none)
     std::deque<Parser::Program> kept_code;  // where the code of the variants read from the file lies, for their jobs
     size_t wad_total = 0, embedded_pending = 0;
-    if (LoadKept(kept_path, kept_stamp, kept) && (!need_pl || LoadKeptPipelines(kept_pl_path, kept_pl_stamp, kept_pipelines))) {
-        Say("AOT: contract of %zu variants read from the cache (%.1f s)\n", kept.size(), seconds());
-        for (Kept& v : kept) {
+    if (LoadContract(scope, contract, pair)) {
+        Say("AOT: contract of %zu variants read from the cache (%.1f s)\n", contract.variants.size(), seconds());
+        for (Kept& v : contract.variants) {
             note_met(v.recipe, v.key);
             if (v.recipe.h.stage == u8(Gcn::Stage::Compute)) compute_keys.push_back(v.key);
             if (rect_variant(v.recipe)) continue;
@@ -431,13 +841,12 @@ void Renderer::Impl::AotBuild() {
             jobs.push_back({std::move(v.recipe), v.key, cache.Contains(v.key), &at, {v.file}});
         }
     } else try {
-        kept.clear(), kept_pipelines.clear();
-        catalog = std::make_unique<Catalog::Data>(Catalog::Read(Aot::game_directory, Gow3::Cpu::plan.shader_threads, SampleClass()));
+        catalog = std::make_unique<Catalog::Data>(Catalog::Read(Aot::game_directory, Gow3::Cpu::plan.shader_threads, scope.sample_class));
         Say("AOT: catalog of %zu WADs and %zu embedded programs (%.1f s)\n", catalog->files.size(), catalog->embedded.size(), seconds());
         for (const auto& file : catalog->files)
             if (!file.fatal.empty()) Say("AOT:   unreadable: %s\n", file.fatal.c_str());
         std::vector<Contracted> contracts;
-        Contracts(*catalog, contracts, need_pl ? &kept_pipelines : nullptr);
+        Contracts(*catalog, contracts, need_pl ? &contract.pipelines : nullptr);
         {   // TEMP: how many of the player's recipes the contract predicted (all / with the engine's own fetch shader), and per path
             std::unordered_map<u64, u32> have;  // key -> paths
             u32 made[kContractPaths]{}, hits[kContractPaths]{}, alone[kContractPaths]{};
@@ -474,13 +883,20 @@ void Renderer::Impl::AotBuild() {
         std::vector<u32> parser_file(catalog->files.size(), ~0u);  // Catalog::Data::files -> the parser's files
         for (size_t f = 0; f < parser_file.size(); ++f)
             if (const auto it = file_of.find(WadName(catalog->files[f].map->path.string().c_str())); it != file_of.end()) parser_file[f] = it->second;
-        kept.reserve(contracts.size());
-        for (Contracted& c : contracts) {
-            const u32 file = c.file == ~0u ? 0 : parser_file[c.file];
+        const auto file_index = [&](const Contracted& c) { return c.file == ~0u ? 0 : parser_file[c.file]; };
+        contract.variants.reserve(contracts.size());
+        for (const Contracted& c : contracts) {
+            const u32 file = file_index(c);
             const Catalog::Mapping& map = c.file == ~0u ? *catalog->eboot : *catalog->files[c.file].map;
             const auto inside = [&](std::span<const u8> s) { return s.empty() || (s.data() >= map.data && s.data() + s.size() <= map.data + map.size); };
             if (file == ~0u || !inside(c.code) || !inside(c.fetch)) complete = false;
-            else if (complete) kept.push_back({c.recipe, c.key, u64(c.code.data() - map.data), c.fetch.empty() ? 0 : u64(c.fetch.data() - map.data), file, c.paths, u32(c.code.size()), u32(c.fetch.size())});
+            if (!complete) break;
+            contract.variants.push_back({c.recipe, c.key, u64(c.code.data() - map.data), c.fetch.empty() ? 0 : u64(c.fetch.data() - map.data), file, c.paths, u32(c.code.size()), u32(c.fetch.size())});
+        }
+        contract.has_pipelines = need_pl;
+        if (complete) pair = PublishPair(scope, contract);
+        for (Contracted& c : contracts) {
+            const u32 file = file_index(c);
             note_met(c.recipe, c.key);
             if (c.recipe.h.stage == u8(Gcn::Stage::Compute)) compute_keys.push_back(c.key);
             if (rect_variant(c.recipe)) continue;
@@ -491,11 +907,7 @@ void Renderer::Impl::AotBuild() {
             if (file != ~0u) job.files = {file};
             jobs.push_back(std::move(job));
         }
-        if (complete) {
-            SaveKept(kept_path, kept_stamp, kept);
-            if (need_pl) SaveKeptPipelines(kept_pl_path, kept_pl_stamp, kept_pipelines);
-            Say("AOT: contract of %zu variants kept for the next launches (%.1f s)\n", kept.size(), seconds());
-        }
+        if (pair) Say("AOT: contract of %zu variants kept for the next launches (%.1f s)\n", contract.variants.size(), seconds());
     } catch (const std::exception& e) {
         Say("AOT: catalog: %s\n", e.what());
     }
@@ -546,7 +958,7 @@ void Renderer::Impl::AotBuild() {
             if (!st.samples) st.samples = u8(1u << Aot::sample_log2);
             return push_pl(cp.vs_key, cp.ps_key, cp.gs_mask, st, rank);
         };
-        for (const ContractedPipeline& cp : kept_pipelines)
+        for (const ContractedPipeline& cp : contract.pipelines)
             if (cp.file == ~0u) push_derived(cp, 0);
         // Lazy AOT compiles a quarter of the WAD pipelines the gates let through (with their programs built or not yet) per
         // launch, the likeliest first: the VS variant and the PS program the recipes met, then a met VS with another PS, then
@@ -557,7 +969,7 @@ void Renderer::Impl::AotBuild() {
         };
         size_t by_group[3]{};
         for (int g = 0; g < 3; ++g)
-            for (const ContractedPipeline& cp : kept_pipelines)
+            for (const ContractedPipeline& cp : contract.pipelines)
                 if (cp.file != ~0u && group(cp) == g) by_group[g] += push_derived(cp, 1 + u32(g)) >= 0;
         const size_t wad_pl_total = by_group[0] + by_group[1] + by_group[2];
         const size_t wad_pl_budget = Aot::lazy ? (wad_pl_total + 3) / 4 : SIZE_MAX;

@@ -6,6 +6,7 @@
 #pragma once
 #include <atomic>
 #include <filesystem>
+#include <string_view>
 #include "gpu/shaders/shader_cache.h"
 
 namespace Gpu::Aot {
@@ -25,4 +26,6 @@ inline void SetPhase(Phase next) {
     if (next != Phase::Finished) phase_start[static_cast<unsigned>(next)] = ShaderCache::Instance().Snapshot();
     phase.store(next, std::memory_order_release);
 }
+// What a writer that died between its write and its rename left of `name` in `dir` (<name>.<pid>.tmp); shader_runtime.cpp.
+void RemoveStaleTemporaries(const std::filesystem::path& dir, std::basic_string_view<std::filesystem::path::value_type> name);
 } // namespace Gpu::Aot

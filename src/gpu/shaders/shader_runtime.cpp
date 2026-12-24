@@ -733,11 +733,12 @@ bool ProcessRunning(u32 pid) {
     return kill(pid_t(pid), 0) == 0 || errno == EPERM;
 #endif
 }
+} // namespace
 
 // What a save that died between its write and its rename left of `name` (<name>.<pid>.tmp). A save takes seconds: a regular file
 // this old, whose process is gone, belongs to no save still running. Names are compared as the native string, which a
 // directory with a name outside the code page would make .string() throw on.
-void RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name) {
+void Aot::RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name) {
     try {
         constexpr auto kStale = std::chrono::minutes(10);
         constexpr size_t kPidDigitsMax = 10;  // a u32
@@ -762,7 +763,6 @@ void RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name) {
     } catch (...) {
     }
 }
-} // namespace
 
 void Renderer::Impl::ManifestAdd(std::unordered_set<u64>& set, u64 key) {
     if (!key) return;
@@ -950,7 +950,7 @@ void Renderer::Impl::SavePipelineCache() {
     std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
     pipeline_cache_bytes = size;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
-    RemoveStaleTemporaries(sc.Directory(), path.filename().native());
+    Aot::RemoveStaleTemporaries(sc.Directory(), path.filename().native());
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,
                           path.filename().string(), head.gfx_manifest_count, head.cs_manifest_count));
 }
