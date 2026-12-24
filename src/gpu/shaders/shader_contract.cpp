@@ -436,6 +436,7 @@ void Renderer::Impl::Contracts(const Catalog::Data& data, std::vector<Contracted
         std::vector<Contracted> list;
         std::vector<PairEntry> pairs;
         std::map<std::string, u32> why;
+        u32 compute_failed = 0;  // of `why`
     };
     const u32 threads = Gow3::Cpu::plan.shader_threads;
     std::vector<Mine> mine(threads);
@@ -595,15 +596,19 @@ void Renderer::Impl::Contracts(const Catalog::Data& data, std::vector<Contracted
                             SpecifySlots(p);
                             add_contract();
                         }
-                    } catch (const std::exception& error) { ++mine[t].why[std::string(error.what()).substr(0, 200)]; }
+                    } catch (const std::exception& error) {
+                        ++mine[t].why[std::string(error.what()).substr(0, 200)];
+                        mine[t].compute_failed += jobs[i].shader->stage > 1;  // 0 is a pixel program, 1 a vertex one
+                    }
             });
     }
     // Parse order (the executable, then the WADs by name, the catalog sorted its files), then by key: the same on every launch.
     std::vector<Contracted> all;
     std::map<std::string, u32> why;
-    Aot::unconverted = 0;
+    Aot::unconverted = Aot::unconverted_compute = 0;
     for (Mine& m : mine) {
         std::ranges::move(m.list, std::back_inserter(all));
+        Aot::unconverted_compute += m.compute_failed;
         for (const auto& [reason, count] : m.why) why[reason] += count, Aot::unconverted += count;
     }
     std::ranges::sort(all, {}, [](const Contracted& c) { return std::pair{c.file + 1, c.key}; });

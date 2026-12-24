@@ -744,9 +744,11 @@ bool ProcessRunning(u32 pid) {
 } // namespace
 
 // What a save that died between its write and its rename left of `name` (<name>.<pid>.tmp). A save takes seconds: a regular file
-// this old, whose process is gone, belongs to no save still running. Names are compared as the native string, which a
-// directory with a name outside the code page would make .string() throw on.
-void Aot::RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name) {
+// this old, whose process is gone, belongs to no save still running. Under the writer lock of `name` nobody writes it with
+// this process's pid either: such a file is what an earlier process with the same pid left (a container's fixed one), and it
+// goes at once, as it would block the exclusive create. Names are compared as the native string, which a directory with a
+// name outside the code page would make .string() throw on.
+void Aot::RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView name, bool under_lock) {
     try {
         constexpr auto kStale = std::chrono::minutes(10);
         constexpr size_t kPidDigitsMax = 10;  // a u32
@@ -766,7 +768,8 @@ void Aot::RemoveStaleTemporaries(const std::filesystem::path& dir, NativeView na
             const bool regular = it->is_regular_file(entry_ec);
             if (entry_ec || !regular || it->is_symlink(entry_ec) || entry_ec) continue;
             const auto written = it->last_write_time(entry_ec);
-            if (!entry_ec && now - written > kStale && !ProcessRunning(pid)) std::filesystem::remove(it->path(), entry_ec);
+            const bool left_by_this_pid = under_lock && pid == Gow3::ProcessId();
+            if (!entry_ec && (left_by_this_pid || (now - written > kStale && !ProcessRunning(pid)))) std::filesystem::remove(it->path(), entry_ec);
         }
     } catch (...) {
     }
@@ -973,7 +976,7 @@ void Renderer::Impl::SavePipelineCache() {
     std::filesystem::remove(LegacyPipelineCheckPath(sc), ec);
     pipeline_cache_bytes = size;
     pipeline_cache_dirty.fetch_sub(before, std::memory_order_acq_rel);
-    Aot::RemoveStaleTemporaries(sc.Directory(), path.filename().native());
+    Aot::RemoveStaleTemporaries(sc.Directory(), path.filename().native(), false);  // another process may share our pid
     Gow3::Log(std::format("Pipeline cache: saved {:.1f} MB to {}, manifest of {} graphics and {} compute pipelines", size / 1048576.0,
                           path.filename().string(), head.gfx_manifest_count, head.cs_manifest_count));
 }

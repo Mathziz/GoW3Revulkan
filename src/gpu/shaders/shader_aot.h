@@ -36,9 +36,10 @@ inline constexpr std::uint32_t kEmitterVersion = 1;
 enum class NegativeReason : std::uint8_t { Mimg40CompareMs = 1 };
 enum class NegativeDim : std::uint8_t { D2Ms = 1, D2MsArray = 2 };
 // What a writer that died between its write and its rename left of `name` in `dir` (<name>.<pid>.tmp); shader_runtime.cpp.
-void RemoveStaleTemporaries(const std::filesystem::path& dir, std::basic_string_view<std::filesystem::path::value_type> name);
-// Configurations the last Contracts() could not derive.
-inline std::uint32_t unconverted = 0;
+// `under_lock`: the caller holds the writer lock that covers `name`.
+void RemoveStaleTemporaries(const std::filesystem::path& dir, std::basic_string_view<std::filesystem::path::value_type> name, bool under_lock);
+// Configurations the last Contracts() could not derive, and how many of them are compute programs'.
+inline std::uint32_t unconverted = 0, unconverted_compute = 0;
 
 // Debug runs (GOW3_AOT_SETS=0 turns it off): which keys of the pipeline manifest (M) does nothing known ask for? E is what the contract
 // derives, the recipes hold and the draws demanded, over the three sample classes, one launch each. A diagnosis: it writes its own

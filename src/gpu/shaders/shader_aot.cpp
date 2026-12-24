@@ -517,7 +517,7 @@ u64 PublishPair(const ContractScope& scope, const Contract& contract) {
     if (bytes.empty()) return Say("AOT: contract s%u: past the size a file may have, not kept\n", scope.sample_class), 0;
     const Bank check = DecodePair(scope, bytes);
     if (check.state != FileState::Valid) return Say("AOT: contract s%u: would not be read back, not kept\n", scope.sample_class), 0;
-    for (unsigned k = 0; k < kBanks; ++k) Aot::RemoveStaleTemporaries(scope.directory, BankPath(scope, k).filename().native());
+    for (unsigned k = 0; k < kBanks; ++k) Aot::RemoveStaleTemporaries(scope.directory, BankPath(scope, k).filename().native(), true);
     const auto path = BankPath(scope, bank);
     if (!Publish(path, bytes)) return 0;
     Say("AOT: contract s%u: generation %llu kept in %s (%.1f MB)\n", scope.sample_class, static_cast<unsigned long long>(check.generation),
@@ -679,7 +679,7 @@ void PublishNegatives(const ContractScope& scope, u64 pair, std::vector<Negative
     std::vector<Negative> check;
     if (DecodeNegatives(scope, pair, variants, bytes, check) != FileState::Valid) return Say("AOT: contract s%u: its negatives would not be read back, not kept\n", scope.sample_class);
     const auto path = NegativePath(scope);
-    Aot::RemoveStaleTemporaries(scope.directory, path.filename().native());
+    Aot::RemoveStaleTemporaries(scope.directory, path.filename().native(), true);
     if (Publish(path, bytes)) Say("AOT: contract s%u: %zu negatives kept (%zu before)\n", scope.sample_class, fresh.size(), kept.list.size());
 }
 
@@ -719,7 +719,7 @@ struct InventoryHead {
     u16 reserved;
     u32 gaps, unconverted;
     u32 gated, unbuilt;  // the contract's pipelines whose PS program no recipe met; with a program not in the cache
-    u32 reserved2;
+    u32 unconverted_compute;  // of `unconverted`; the rest are graphics
     u64 rules, corpus;   // what the keys follow (InventoryRules); the game's files and the recipes they come from
     u64 pair;            // PairHead::checksum of the contract
     u32 counts[Aot::Sets::kDomains][kSources];
@@ -769,7 +769,7 @@ FileState DecodeInventory(unsigned sample_class, u64 rules, std::span<u8> bytes,
     for (const auto& domain : in.head.counts)
         for (const u32 count : domain) size += u64(count) * sizeof(u64);
     if (in.head.magic != kSetsMagic || in.head.version != kSetsVersion || in.head.head_size != sizeof(in.head) || in.head.sample_class != sample_class ||
-        in.head.family != HashFamily() || in.head.reserved || in.head.reserved2 || size != bytes.size() ||
+        in.head.family != HashFamily() || in.head.reserved || in.head.unconverted_compute > in.head.unconverted || size != bytes.size() ||
         in.head.checksum != Checksum(bytes, offsetof(InventoryHead, checksum)))
         return FileState::Damaged;
     if (in.head.rules != rules) return FileState::Stale;
@@ -880,18 +880,28 @@ void ReportSets() {
                 reported_demands += demands[d].size();
             }
         }
+        size_t unsaved = 0;  // demands of this launch the file does not hold yet
+        for (size_t d = 0; d < Aot::Sets::kDomains; ++d)
+            unsaved += std::ranges::count_if(now.keys[d][kFromDemands], [&](u64 key) { return !std::ranges::binary_search(classes[active].keys[d][kFromDemands], key); });
         MergeInventory(now, classes[active]);
         const std::vector<u8> bytes = EncodeInventory(active, InventoryRules(), now);
         const bool changed = states[active] != FileState::Valid || bytes != EncodeInventory(active, InventoryRules(), classes[active]);
         const auto path = InventoryPath(active);
+        bool saved = !changed;
         if (lock && changed && states[active] != FileState::Unreadable && bytes.size() <= kInventoryBytesMax) {
-            Aot::RemoveStaleTemporaries(path.parent_path(), path.filename().native());
-            Publish(path, bytes);
+            Aot::RemoveStaleTemporaries(path.parent_path(), path.filename().native(), true);
+            saved = Publish(path, bytes);
+        }
+        if (!saved) {
+            std::scoped_lock l(demands_lock);
+            reported_demands = SIZE_MAX;  // the next Report() tries again
+            Say("AOT sets: s%u: not written, %zu demands of this session are not in the file\n", active, unsaved);
         }
         classes[active] = std::move(now);
     }
-    std::string partial;
-    const auto lacks = [&](std::string what) { partial += (partial.empty() ? "" : ", ") + what; };
+    std::array<std::string, Aot::Sets::kDomains> partial;  // why a domain's candidates are only a bound
+    const auto lacks_in = [&](size_t domain, const std::string& what) { partial[domain] += (partial[domain].empty() ? "" : ", ") + what; };
+    const auto lacks = [&](const std::string& what) { lacks_in(Aot::Sets::kGraphics, what), lacks_in(Aot::Sets::kCompute, what); };
     if (launch_inventory.head.gaps & kNotRead) lacks("this launch read no contract (cooldown or JIT)");
     for (unsigned c = 0; c < kSampleClasses; ++c) {
         const InventoryHead& h = classes[c].head;
@@ -901,7 +911,10 @@ void ReportSets() {
         }
         if (h.gaps & kPartialIndex) lacks(std::format("s{} files unread by the parser", c));
         if (h.gaps & kPartialCatalog) lacks(std::format("s{} catalog incomplete", c));
-        if (h.gaps & kUnconverted) lacks(std::format("s{} {} configurations not derived", c, h.unconverted));
+        if (h.gaps & kUnconverted) {
+            if (const u32 n = h.unconverted - h.unconverted_compute) lacks_in(Aot::Sets::kGraphics, std::format("s{} {} configurations not derived", c, n));
+            if (const u32 n = h.unconverted_compute) lacks_in(Aot::Sets::kCompute, std::format("s{} {} configurations not derived", c, n));
+        }
         if (h.gaps & kUnknownConversion) lacks(std::format("s{} contract of unknown conversion", c));
         if (!(classes[active].head.gaps & kNotRead) && h.corpus != classes[active].head.corpus) lacks(std::format("s{} of other files or recipes", c));
         const auto& [graphics, compute] = classes[c].keys;
@@ -916,7 +929,7 @@ void ReportSets() {
         const char* name = domain == Aot::Sets::kGraphics ? "graphics" : "compute";
         const Known e = KnownKeys(classes, domain);
         const Difference d = Compare(m.keys[domain], e.keys);
-        std::string open = partial;
+        std::string open = partial[domain];
         if (e.pending) open += std::format("{}{} keys without a shader yet", open.empty() ? "" : ", ", e.pending);
         Say("AOT sets: %s: M %zu = %zu kept + %zu candidates; E %zu = %zu kept + %zu absent (contract %zu, recipes %zu, demanded %zu); %s%s\n", name,
             m.keys[domain].size(), d.kept, d.candidates.size(), e.keys.size(), d.kept, d.absent, e.from[kFromContract], e.from[kFromRecipes],
@@ -1341,8 +1354,9 @@ void Renderer::Impl::AotBuild() {
         Inventory now;
         now.head.gaps = whole ? 0 : u32(kPartialCatalog);
         now.head.pair = pair;
-        if (!kept) now.head.unconverted = Aot::unconverted, now.head.gaps |= Aot::unconverted ? kUnconverted : 0;
-        else if (last.head.pair == pair && !(last.head.gaps & kNotRead)) now.head.unconverted = last.head.unconverted, now.head.gaps |= last.head.gaps & (kUnconverted | kUnknownConversion);
+        if (!kept) now.head.unconverted = Aot::unconverted, now.head.unconverted_compute = Aot::unconverted_compute, now.head.gaps |= Aot::unconverted ? kUnconverted : 0;
+        else if (last.head.pair == pair && !(last.head.gaps & kNotRead))
+            now.head.unconverted = last.head.unconverted, now.head.unconverted_compute = last.head.unconverted_compute, now.head.gaps |= last.head.gaps & (kUnconverted | kUnknownConversion);
         else now.head.gaps |= kUnknownConversion;
         // The parser keeps only the index of a complete reading, its stamp after four words.
         struct { u32 head[4]; u64 stamp; } on_disk{};
