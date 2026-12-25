@@ -34,24 +34,12 @@ public:
         s64 correction_ns;
     };
 
-    struct Stats {
-        u32 samples;
-        u32 coherent;
-        u32 held;
-        u32 history;
-        s64 production_p95_ns;
-        s64 corrections_ns;
-    };
-
     /// Refresh period the window system reports for the display; 0 when unknown.
     void SetNominalDisplayPeriod(s64 period_ns);
 
     Result AddSample(s64 latch_ns, s64 ready_ns, s64 display_ns);
 
     void Reset();
-
-    /// Returns the counters gathered since the previous call and clears them.
-    [[nodiscard]] Stats TakeStats();
 
 private:
     static constexpr u32 Window = 64;
@@ -74,8 +62,6 @@ private:
     s64 target_ns{};
     s64 miss_boost_ns{};
     s64 budget_ns{};
-    u32 stat_samples{};
-    s64 stat_corrections_ns{};
 };
 
 /// Evens out the frame times of a display that shows each frame as soon as it is presented

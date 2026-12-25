@@ -99,23 +99,8 @@ bool DisplayPacer::IsCommensurate() const {
            std::abs(longer - ratio * shorter) * 1000 <= longer * MaxRatioErrorPermille;
 }
 
-DisplayPacer::Stats DisplayPacer::TakeStats() {
-    const Stats stats{
-        .samples = stat_samples,
-        .coherent = static_cast<u32>(std::popcount(coherent_history)),
-        .held = static_cast<u32>(std::popcount(held_history)),
-        .history = history_count,
-        .production_p95_ns = ProductionPercentile95(),
-        .corrections_ns = stat_corrections_ns,
-    };
-    stat_samples = 0;
-    stat_corrections_ns = 0;
-    return stats;
-}
-
 DisplayPacer::Result DisplayPacer::AddSample(const s64 latch_ns, const s64 ready_ns,
                                              const s64 display_ns) {
-    ++stat_samples;
     const s64 frame_production = std::max<s64>(ready_ns - latch_ns, 0);
     const s64 frame_slack = std::max<s64>(display_ns - std::max(ready_ns, latch_ns), 0);
     const s64 latency = display_ns - latch_ns;
@@ -201,7 +186,6 @@ DisplayPacer::Result DisplayPacer::AddSample(const s64 latch_ns, const s64 ready
     s64 correction = std::clamp(error / 8, -MaxSlewNs, MaxSlewNs);
     correction = std::clamp(correction, -budget_ns, budget_ns);
     budget_ns -= std::abs(correction);
-    stat_corrections_ns += correction;
     return {.locked = true, .correction_ns = correction};
 }
 
