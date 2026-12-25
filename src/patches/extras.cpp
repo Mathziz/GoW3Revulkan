@@ -8,7 +8,7 @@
 #include <cstring>
 #include <format>
 #include <span>
-#include <stdexcept>
+#include <exception>
 #include <vector>
 
 #include "main/config.h"

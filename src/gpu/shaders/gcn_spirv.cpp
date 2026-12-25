@@ -7,7 +7,6 @@
 #include <spirv-tools/optimizer.hpp>
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstring>
 #include <format>

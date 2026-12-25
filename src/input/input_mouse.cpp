@@ -5,14 +5,12 @@
 #include <cmath>
 #include <list>
 
-#include "orbis/common/assert.h"
 #include "orbis/common/types.h"
 #include "input/controller.h"
 #include "input/input_handler.h"
 #include "input_mouse.h"
 #include "present/sdl_window.h"
 
-#include "orbis/common/util.h"
 #include "SDL3/SDL.h"
 
 extern Frontend::WindowSDL* g_window;

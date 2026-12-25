@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <format>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>

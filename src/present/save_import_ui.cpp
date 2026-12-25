@@ -6,7 +6,6 @@
 #include <SDL3/SDL.h>
 #include <chrono>
 #include <ctime>
-#include <format>
 #include <future>
 #include <memory>
 #include <stdexcept>

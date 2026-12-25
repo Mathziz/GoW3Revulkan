@@ -13,15 +13,12 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <typeinfo>
 #include <unordered_map>
 #include <vector>
 
 #include "SDL3/SDL_events.h"
-#include "SDL3/SDL_timer.h"
 
 #include "orbis/common/elf_info.h"
-#include "orbis/common/io_file.h"
 #include "orbis/common/path_util.h"
 #include "orbis/common/util.h"
 #include "orbis/core/emulator_settings.h"
