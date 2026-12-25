@@ -278,21 +278,25 @@ VkImageView ApplyCmaa(Frame& frame, VkExtent2D size) {
     return c.output.view;
 }
 
+// A storage image's first use: into GENERAL before the compute pass that writes it.
+void BeginStorageWrite(VkCommandBuffer cmd, Scaled& img) {
+    if (img.in_general) return;
+    img.in_general = true;
+    const VkImageMemoryBarrier2 transition{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = img.image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    const VkDependencyInfo before{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &transition};
+    vkCmdPipelineBarrier2(cmd, &before);
+}
+
 // FXAA in one pass, on the display buffer's encoded values (its UNORM view: luma as the eye sees it), into an image the
 // scaling pass samples.
 // FXAA, or with `depth` (the depth of the frame that drew the display buffer, Renderer::DepthCompanion) the GoW3 AA.
 VkImageView ApplyFxaa(Frame& frame, VkExtent2D size, VkImageView depth = VK_NULL_HANDLE) {
     auto& out = frame.fxaa;
     ResizeScaled(out, size);
-    if (!out.in_general) {
-        out.in_general = true;
-        const VkImageMemoryBarrier2 transition{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = out.image,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        const VkDependencyInfo before{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &transition};
-        vkCmdPipelineBarrier2(frame.cmd, &before);
-    }
+    BeginStorageWrite(frame.cmd, out);
     const VkDescriptorImageInfo desc[3]{{sampler, frame.game, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL},
                                         {nearest, depth, VK_IMAGE_LAYOUT_GENERAL}};
     const VkWriteDescriptorSet writes[3]{
@@ -313,15 +317,7 @@ VkImageView Upscale(Frame& frame, VkImageView source, VkExtent2D input, VkExtent
         const VkExtent2D next{std::min(output.width, input.width * 2), std::min(output.height, input.height * 2)};
         auto& image = frame.scaled[stage];
         ResizeScaled(image, next);
-        if (!image.in_general) {
-            image.in_general = true;
-            const VkImageMemoryBarrier2 transition{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image.image,
-                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-            const VkDependencyInfo before{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &transition};
-            vkCmdPipelineBarrier2(frame.cmd, &before);
-        }
+        BeginStorageWrite(frame.cmd, image);
         const VkDescriptorImageInfo desc[2]{{sampler, source, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, image.view, VK_IMAGE_LAYOUT_GENERAL}};
         const VkWriteDescriptorSet writes[2]{
             {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[0]},
@@ -351,15 +347,7 @@ VkImageView Upscale(Frame& frame, VkImageView source, VkExtent2D input, VkExtent
 VkImageView ApplyRcas(Frame& frame, VkImageView source, VkExtent2D size, u32 percent) {
     auto& out = frame.rcas;
     ResizeScaled(out, size);
-    if (!out.in_general) {
-        out.in_general = true;
-        const VkImageMemoryBarrier2 transition{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = out.image,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        const VkDependencyInfo before{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &transition};
-        vkCmdPipelineBarrier2(frame.cmd, &before);
-    }
+    BeginStorageWrite(frame.cmd, out);
     const VkDescriptorImageInfo desc[2]{{sampler, source, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL}};
     const VkWriteDescriptorSet writes[2]{
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[0]},
