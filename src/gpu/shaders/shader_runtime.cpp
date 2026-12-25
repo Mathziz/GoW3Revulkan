@@ -1058,6 +1058,44 @@ std::vector<VkDynamicState> Renderer::Impl::BuildDynamicStates() const {
     return list;
 }
 
+static VkPipelineMultisampleStateCreateInfo MultisampleState(const DynamicCaps& caps, const FixedPipelineState& state) {
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VkSampleCountFlagBits(std::max<u32>(1, state.samples));
+    ms.alphaToCoverageEnable = (!caps.alpha_to_coverage_enable && (state.flags & FixedPipelineState::kAlphaToCoverage)) ? VK_TRUE : VK_FALSE;
+    return ms;
+}
+
+// Fills `cba` for the state's color attachments and returns how many there are.
+static u32 ColorBlendAttachments(const DynamicCaps& caps, const FixedPipelineState& state, bool square_pass, VkPipelineColorBlendAttachmentState (&cba)[8]) {
+    const u32 count = std::min<u32>(state.color_count, 8);
+    for (u32 k = 0; k < count; ++k) {
+        auto& a = cba[k];
+        if (square_pass) {
+            const bool active = state.color_formats[k] != VK_FORMAT_UNDEFINED && state.blend[k].write_mask != 0;
+            const bool sq_c = (state.square_color_mask >> k & 1) != 0;
+            const bool sq_a = (state.square_alpha_mask >> k & 1) != 0;
+            a.blendEnable = (!caps.color_blend_enable && active) ? VK_TRUE : VK_FALSE;
+            a.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            a.dstColorBlendFactor = sq_c ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_ONE;
+            a.colorBlendOp = VK_BLEND_OP_ADD;
+            a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            a.dstAlphaBlendFactor = sq_a ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE;
+            a.alphaBlendOp = VK_BLEND_OP_ADD;
+        } else {
+            const auto& b = state.blend[k];
+            a.blendEnable = (!caps.color_blend_enable && b.blend_enable) ? VK_TRUE : VK_FALSE;
+            a.srcColorBlendFactor = VkBlendFactor(b.src_color);
+            a.dstColorBlendFactor = VkBlendFactor(b.dst_color);
+            a.colorBlendOp = VkBlendOp(b.color_op);
+            a.srcAlphaBlendFactor = VkBlendFactor(b.src_alpha);
+            a.dstAlphaBlendFactor = VkBlendFactor(b.dst_alpha);
+            a.alphaBlendOp = VkBlendOp(b.alpha_op);
+        }
+        a.colorWriteMask = caps.color_write_mask ? VkColorComponentFlags(0xF) : VkColorComponentFlags(state.blend[k].write_mask);
+    }
+    return count;
+}
+
 VkPipeline Renderer::Impl::CreateGraphicsPipelineRaw(const ShaderRef& vs, const ShaderRef& ps, const ShaderRef& gs,
                                                      const FixedPipelineState& state, bool fail_on_compile, bool square_pass) {
     if (fail_on_compile && !caps.cache_control) return VK_NULL_HANDLE;
@@ -1086,39 +1124,12 @@ VkPipeline Renderer::Impl::CreateGraphicsPipelineRaw(const ShaderRef& vs, const 
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.lineWidth = 1.0f;
 
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VkSampleCountFlagBits(std::max<u32>(1, state.samples));
-    ms.alphaToCoverageEnable = (!caps.alpha_to_coverage_enable && (state.flags & FixedPipelineState::kAlphaToCoverage)) ? VK_TRUE : VK_FALSE;
+    const VkPipelineMultisampleStateCreateInfo ms = MultisampleState(caps, state);
 
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
 
     VkPipelineColorBlendAttachmentState cba[8]{};
-    const u32 count = std::min<u32>(state.color_count, 8);
-    for (u32 k = 0; k < count; ++k) {
-        auto& a = cba[k];
-        if (square_pass) {
-            const bool active = state.color_formats[k] != VK_FORMAT_UNDEFINED && state.blend[k].write_mask != 0;
-            const bool sq_c = (state.square_color_mask >> k & 1) != 0;
-            const bool sq_a = (state.square_alpha_mask >> k & 1) != 0;
-            a.blendEnable = (!caps.color_blend_enable && active) ? VK_TRUE : VK_FALSE;
-            a.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-            a.dstColorBlendFactor = sq_c ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_ONE;
-            a.colorBlendOp = VK_BLEND_OP_ADD;
-            a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-            a.dstAlphaBlendFactor = sq_a ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE;
-            a.alphaBlendOp = VK_BLEND_OP_ADD;
-        } else {
-            const auto& b = state.blend[k];
-            a.blendEnable = (!caps.color_blend_enable && b.blend_enable) ? VK_TRUE : VK_FALSE;
-            a.srcColorBlendFactor = VkBlendFactor(b.src_color);
-            a.dstColorBlendFactor = VkBlendFactor(b.dst_color);
-            a.colorBlendOp = VkBlendOp(b.color_op);
-            a.srcAlphaBlendFactor = VkBlendFactor(b.src_alpha);
-            a.dstAlphaBlendFactor = VkBlendFactor(b.dst_alpha);
-            a.alphaBlendOp = VkBlendOp(b.alpha_op);
-        }
-        a.colorWriteMask = caps.color_write_mask ? VkColorComponentFlags(0xF) : VkColorComponentFlags(state.blend[k].write_mask);
-    }
+    const u32 count = ColorBlendAttachments(caps, state, square_pass, cba);
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, nullptr, 0, VK_FALSE, VK_LOGIC_OP_COPY,
                                            count, count ? cba : nullptr};
 
@@ -1258,37 +1269,10 @@ VkPipeline Renderer::Impl::CreateGplFragShader(VkShaderModule ps_mod, u32 sample
 }
 
 VkPipeline Renderer::Impl::CreateGplFragOutput(const FixedPipelineState& state, bool square_pass) {
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VkSampleCountFlagBits(std::max<u32>(1, state.samples));
-    ms.alphaToCoverageEnable = (!caps.alpha_to_coverage_enable && (state.flags & FixedPipelineState::kAlphaToCoverage)) ? VK_TRUE : VK_FALSE;
+    const VkPipelineMultisampleStateCreateInfo ms = MultisampleState(caps, state);
 
     VkPipelineColorBlendAttachmentState cba[8]{};
-    const u32 count = std::min<u32>(state.color_count, 8);
-    for (u32 k = 0; k < count; ++k) {
-        auto& a = cba[k];
-        if (square_pass) {
-            const bool active = state.color_formats[k] != VK_FORMAT_UNDEFINED && state.blend[k].write_mask != 0;
-            const bool sq_c = (state.square_color_mask >> k & 1) != 0;
-            const bool sq_a = (state.square_alpha_mask >> k & 1) != 0;
-            a.blendEnable = (!caps.color_blend_enable && active) ? VK_TRUE : VK_FALSE;
-            a.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-            a.dstColorBlendFactor = sq_c ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_ONE;
-            a.colorBlendOp = VK_BLEND_OP_ADD;
-            a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-            a.dstAlphaBlendFactor = sq_a ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE;
-            a.alphaBlendOp = VK_BLEND_OP_ADD;
-        } else {
-            const auto& b = state.blend[k];
-            a.blendEnable = (!caps.color_blend_enable && b.blend_enable) ? VK_TRUE : VK_FALSE;
-            a.srcColorBlendFactor = VkBlendFactor(b.src_color);
-            a.dstColorBlendFactor = VkBlendFactor(b.dst_color);
-            a.colorBlendOp = VkBlendOp(b.color_op);
-            a.srcAlphaBlendFactor = VkBlendFactor(b.src_alpha);
-            a.dstAlphaBlendFactor = VkBlendFactor(b.dst_alpha);
-            a.alphaBlendOp = VkBlendOp(b.alpha_op);
-        }
-        a.colorWriteMask = caps.color_write_mask ? VkColorComponentFlags(0xF) : VkColorComponentFlags(state.blend[k].write_mask);
-    }
+    const u32 count = ColorBlendAttachments(caps, state, square_pass, cba);
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, nullptr, 0, VK_FALSE, VK_LOGIC_OP_COPY,
                                            count, count ? cba : nullptr};
 
