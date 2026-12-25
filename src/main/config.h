@@ -23,7 +23,6 @@ enum class ButtonIcons { Auto, PlayStation, Keyboard };
 // Every option enlarges the Video Arena (`arena` is the high byte of its size, where 1 unit = 16 MiB).
 // Extra DMEM is aligned strictly 1:1 with the additional video memory requested over base.
 inline constexpr unsigned BaseVideoArenaHighByte = 0x50;
-inline constexpr unsigned BaseVideoArenaMb = BaseVideoArenaHighByte * 16; // 1280 MiB
 
 inline constexpr unsigned CalculateExtraDmemMb(unsigned arena_high_byte) {
     return arena_high_byte > BaseVideoArenaHighByte ? (arena_high_byte - BaseVideoArenaHighByte) * 16 : 0;
