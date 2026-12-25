@@ -179,13 +179,16 @@ bool DecompressZstd(const std::vector<u8>& compressed, std::vector<u8>& out) {
     out.clear();
     std::vector<u8> scratch(ZSTD_DStreamOutSize());
     ZSTD_inBuffer in{compressed.data(), compressed.size(), 0};
-    while (in.pos < in.size) {
+    size_t left = 1;  // 0 once the frame is decoded whole
+    // A full output buffer may leave decoded bytes inside zstd after the input is consumed.
+    for (bool full = false; in.pos < in.size || (full && left);) {
         ZSTD_outBuffer ob{scratch.data(), scratch.size(), 0};
-        const size_t ret = ZSTD_decompressStream(ds.s, &ob, &in);
-        if (ZSTD_isError(ret)) return false;
+        left = ZSTD_decompressStream(ds.s, &ob, &in);
+        if (ZSTD_isError(left)) return false;
+        full = ob.pos == ob.size;
         if (ob.pos > 0) out.insert(out.end(), scratch.data(), scratch.data() + ob.pos);
     }
-    return true;
+    return left == 0;  // a cut archive or a lost part fails instead of reading short
 }
 
 bool CompressZstd(const std::vector<u8>& tar, std::vector<u8>& out) {
@@ -393,7 +396,12 @@ bool Flush() {
         if (ReadArchive(archive_path, existing_zst) && DecompressZstd(existing_zst, tar)) {
             tar.resize(FindTarEndOffset(tar));
         } else {
+            // What cannot be read back stays on disk as it is: this batch and the later ones go to a new archive.
             tar.clear();
+            std::scoped_lock lock(archive_mutex);
+            session_path.clear();
+            session_written = false;
+            archive_path = EnsureSessionPathLocked();
         }
     }
 
