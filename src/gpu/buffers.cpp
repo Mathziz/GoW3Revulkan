@@ -364,7 +364,7 @@ void Renderer::Impl::DestroyMirror() {
 }
 
 // Per-frame draw tables: the host staging buffer, its VRAM twin, and the dynamic uniform buffer sets over them.
-bool Renderer::Impl::SetupTables() {
+bool Renderer::Impl::SetupTables(std::string& error) {
     if (!direct_tables) {
         tables_host = MakeBuffer(table_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, "?", true);
         flight.tables_host = MakeBuffer(table_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, "?", true);
@@ -377,20 +377,23 @@ bool Renderer::Impl::SetupTables() {
     for (Buffer* t : {&tables, &flight.tables})  // a table window starting at the last offset stays inside
         *t = MakeBuffer(table_bytes + kTableRange, table_usage, direct_tables, "?", true);
     if ((!direct_tables && (!tables_host.buf || !flight.tables_host.buf)) || !tables.buf || !flight.tables.buf || (boom_on && !boom_buf.buf))
-        return false;
+        return error = "draw table buffer allocation failed", false;
     if (boom_on) std::memset(boom_buf.ptr, 0, boom_buf.size);
     // Draw tables (set 1): the VS's or CS's and the PS's, dynamic uniform buffers over the frame slot's `tables`, so the
     // programs read them from the constant bank; each draw binds its offsets.
     const VkDescriptorSetLayoutBinding tbl[]{{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL},
                                              {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL}};
     const VkDescriptorSetLayoutCreateInfo tlci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 2, tbl};
-    vkCreateDescriptorSetLayout(dev, &tlci, nullptr, &table_layout);
+    if (const VkResult e = vkCreateDescriptorSetLayout(dev, &tlci, nullptr, &table_layout); e != VK_SUCCESS)
+        return table_layout = VK_NULL_HANDLE, error = std::format("draw table set layout failed ({})", (int)e), false;
     const VkDescriptorPoolSize tps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4};
     const VkDescriptorPoolCreateInfo tpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 2, 1, &tps};
-    vkCreateDescriptorPool(dev, &tpci, nullptr, &table_pool);
+    if (const VkResult e = vkCreateDescriptorPool(dev, &tpci, nullptr, &table_pool); e != VK_SUCCESS)
+        return table_pool = VK_NULL_HANDLE, error = std::format("draw table descriptor pool failed ({})", (int)e), false;
     const VkDescriptorSetLayout two[2]{table_layout, table_layout};
     const VkDescriptorSetAllocateInfo tsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, table_pool, 2, two};
-    vkAllocateDescriptorSets(dev, &tsai, table_sets);
+    if (const VkResult e = vkAllocateDescriptorSets(dev, &tsai, table_sets); e != VK_SUCCESS)
+        return error = std::format("draw table descriptor sets failed ({})", (int)e), false;
     for (u32 k = 0; k < 2; ++k) {  // slot 0 starts with `tables`, slot 1 with the flight's (they swap together)
         const VkDescriptorBufferInfo bi{(k ? flight.tables : tables).buf, 0, kTableRange};
         VkWriteDescriptorSet w[2]{};

@@ -2701,7 +2701,7 @@ u32 Renderer::Impl::Sampler(const u32* s) {
     ci.borderColor = border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     if (border == 3) Note("S# custom border color (transparent black used)");
     VkSampler smp = VK_NULL_HANDLE;
-    vkCreateSampler(dev, &ci, nullptr, &smp);
+    if (const VkResult r = vkCreateSampler(dev, &ci, nullptr, &smp); r != VK_SUCCESS) return QueueError("guest sampler", r), 0;
     const u32 e = Bindless(kSamplerBinding, VK_NULL_HANDLE, smp);
     if (!e) return vkDestroySampler(dev, smp, nullptr), 0;
     owned_samplers.push_back(smp);
@@ -2756,13 +2756,16 @@ VkPipeline Renderer::Impl::Detiler(u32 tile, u32 bits, u32 mode) {
     VkPipeline p = VK_NULL_HANDLE;
     if (!spirv.empty()) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, spirv.size() * 4, spirv.data()};
-        VkShaderModule mod;
-        vkCreateShaderModule(dev, &mi, nullptr, &mod);
-        VkComputePipelineCreateInfo pci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
-        pci.layout = tiling_layout;
-        vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pci, nullptr, &p);
-        vkDestroyShaderModule(dev, mod, nullptr);
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (const VkResult e = vkCreateShaderModule(dev, &mi, nullptr, &mod); e != VK_SUCCESS) {
+            QueueError("detiler shader module", e);
+        } else {
+            VkComputePipelineCreateInfo pci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            pci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
+            pci.layout = tiling_layout;
+            vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pci, nullptr, &p);
+            vkDestroyShaderModule(dev, mod, nullptr);
+        }
     }
     if (!p) NoteF("{} tile {} bits {}: {}", (mode & 1) ? "tiler" : "detiler", tile, bits, std::string_view(err).substr(0, 300));
     return detilers[key] = p;

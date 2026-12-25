@@ -599,7 +599,7 @@ struct Renderer::Impl {
     u64 table_align = 16;             // minUniformBufferOffsetAlignment
     u64 table_bytes = kTableBytes;
     u64 tables_used = 0;
-    bool SetupTables();
+    bool SetupTables(std::string& error);
     u8* TablePtr() const { return (direct_tables ? tables : tables_host).ptr; }
     static inline thread_local u64 table_lo = 0, table_hi = 0;
     static inline thread_local u32 table_frame = ~0u;
@@ -1449,7 +1449,7 @@ struct Renderer::Impl {
     // repeat it, so the cuts aim at equal shares of it (draws differ by more than twice in cost).
     std::vector<std::pair<u64, double>> last_cost;
     double last_total = 0;
-    VkCommandBuffer Secondary(u32 rec);  // begun, with the descriptor set bound
+    VkCommandBuffer Secondary(u32 rec);  // begun, with the descriptor set bound; null when it cannot be allocated
     void RecordBlocks(u32 rec);
     void Draw(u32 op, const u32* b, const CpuRead& cpu);
     void Dispatch(const u32* b, const CpuRead& cpu);

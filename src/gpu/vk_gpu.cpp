@@ -314,7 +314,7 @@ bool Renderer::Impl::Setup(std::string& error) {
     if (!cond.buf) return error = "occlusion query buffer allocation failed", false;
 
     if (!SetupMirror(error)) return false;
-    if (!SetupTables()) return error = "draw table buffer allocation failed", false;
+    if (!SetupTables(error)) return false;
     if (!SetupTextures(error)) return false;
     VkPushConstantRange pcr{VK_SHADER_STAGE_ALL, 0, sizeof(Push)};
     const VkDescriptorSetLayout layouts[2]{set_layout, table_layout};
@@ -1454,7 +1454,10 @@ VkCommandBuffer Renderer::Impl::Secondary(u32 rec) {
     Recorder& w = recorders[rec];
     if (w.used[slot] == w.cbs[slot].size()) {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, w.pool[slot], VK_COMMAND_BUFFER_LEVEL_SECONDARY, 1};
-        vkAllocateCommandBuffers(dev, &ai, &w.cbs[slot].emplace_back());
+        VkCommandBuffer fresh = VK_NULL_HANDLE;
+        if (const VkResult e = vkAllocateCommandBuffers(dev, &ai, &fresh); e != VK_SUCCESS)
+            return QueueError("secondary command buffer allocation", e), VkCommandBuffer{};
+        w.cbs[slot].push_back(fresh);
     }
     const VkCommandBuffer c = w.cbs[slot][w.used[slot]++];
     VkCommandBufferInheritanceInfo ii{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
@@ -1474,7 +1477,8 @@ void Renderer::Impl::RecordBlocks(u32 rec) {
         Block& b = blocks[k];
         if (b.serial) continue;
         const auto t = std::chrono::steady_clock::now();
-        cmd = Secondary(rec), LoadRegs(block_regs[b.regs]), horizon = b.horizon, synced.clear(), block_now = &b, block_discovered = false;
+        if (!(cmd = Secondary(rec))) continue;  // Submit skips a block without commands
+        LoadRegs(block_regs[b.regs]), horizon = b.horizon, synced.clear(), block_now = &b, block_discovered = false;
         if (temp_label_begin) TempLabel(cmd, std::format("block {} draws {}", k, b.draws).c_str());
         TempCheck(cmd, 2, k);
         if (b.copy.second) CopyQueries(b.copy);
@@ -1842,7 +1846,9 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         u32 nregs = 0;  // parallel blocks opened
         size_t ci = 0;
         double cost = 0;
-        auto end_serial = [&] { r.FlushStores(), r.EndRendering(false), Impl::SaveHazards(r.blocks.back()), r.TempLabelEnd(r.cmd), vkEndCommandBuffer(r.cmd); };
+        auto end_serial = [&] {
+            if (r.blocks.back().cb) r.FlushStores(), r.EndRendering(false), Impl::SaveHazards(r.blocks.back()), r.TempLabelEnd(r.cmd), vkEndCommandBuffer(r.cmd);
+        };
         auto open = [&](Impl::Pos at, bool serial) {
             if (!r.blocks.empty()) {
                 r.blocks.back().to = at;
@@ -1850,8 +1856,9 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             }
             Impl::Block& b = r.blocks.emplace_back();
             b.from = at, b.to = end, b.serial = serial, b.horizon = r.gpu_writes.size();
-            if (serial) b.cb = r.cmd = r.Secondary(last), r.TempLabel(r.cmd, "serial"), r.TempCheck(r.cmd, 3, r.blocks.size() - 1);
-            else {
+            if (serial) {
+                if ((b.cb = r.cmd = r.Secondary(last))) r.TempLabel(r.cmd, "serial"), r.TempCheck(r.cmd, 3, r.blocks.size() - 1);
+            } else {
                 if (b.regs = nregs++; b.regs == r.block_regs.size()) r.block_regs.emplace_back();
                 Impl::SaveRegs(r.block_regs[b.regs]);
             }
@@ -1872,11 +1879,12 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             }
             if (draw) r.RegisterStencil();
             const u64 query = op == 0x46 ? r.QueryBlock(b) : 0;
-            if (op == 0x46 && r.MeshDump(b)) return r.MeshQuery(b, !r.blocks.empty() && r.blocks.back().serial);
+            if (op == 0x46 && r.MeshDump(b)) return r.MeshQuery(b, !r.blocks.empty() && r.blocks.back().serial && r.blocks.back().cb);
             if (!draw && op != 0x15 && !query) return;
             const auto copy = draw ? r.CopyRange() : std::pair<u32, u32>{};  // a predicated draw's queries, before it
             if (op == 0x15 || query || r.query_open || linear()) {
                 if (r.blocks.empty() || !r.blocks.back().serial) open({si, i}, true);
+                if (!r.blocks.back().cb) return;  // nothing to record into (Secondary reported it)
                 if (copy.second) r.CopyQueries(copy);
                 r.walk_seg = si, r.walk_pos = i;
                 return query ? r.Query(query) : op == 0x15 ? r.Dispatch(b, cpu) : r.Draw(op, b, cpu);
@@ -1889,7 +1897,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             cost += r.last_cost.empty() ? 1.0 : r.last_cost[ci].second;
             pass = key, ++r.blocks.back().draws, ++parallel;
         });
-        if (r.query_open) r.Query(8);
+        if (r.query_open && r.cmd) r.Query(8);
         if (!r.blocks.empty() && r.blocks.back().serial) end_serial();
         temp_walked = DiagNow();
         if (!r.walk_regs) r.walk_regs = std::make_unique<Impl::Regs>();
