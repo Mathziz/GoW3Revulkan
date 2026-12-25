@@ -805,7 +805,6 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
                           alpha_kept && !z_write && !st_can_write && !db_clear && !(ctx[0x2DC] & 1) && query_next == ~0u && query_on == ~0u &&
                           !query_open;
         ps_table.push_back(gate ? 1u : 0u);
-        GOW3_DIAG Count(stats.alpha_kill[gate]);
     }
     if (blend_mode) {
         ps_table.push_back(blend_element);
