@@ -1702,7 +1702,10 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     vkBeginCommandBuffer(r.primary, &bi);
     r.cmd = r.primary, r.tables_used = 0, r.draw_seq = 0, r.dyn = {}, r.lin_syncs.clear(), r.stage_sends.clear(), Impl::hz.Reset(), Impl::pass_w.clear();
     for (auto& w : r.recorders) vkResetCommandPool(r.dev, w.pool[r.slot], 0), w.used[r.slot] = 0;
-    ++r.frame;
+    {
+        std::scoped_lock lock(r.temp_pl_lock);  // TempPlOrigin and TempPlWait read it under this lock, on other threads
+        ++r.frame;
+    }
     GOW3_DIAG Impl::temp_bars[0] = Impl::temp_bars[1] = 0;
     GOW3_DIAG temp_bind_frame.store(r.frame, std::memory_order_relaxed);
     GOW3_DIAG {  // fault diagnostics: the tool layers' own large buffers, as they come and go
