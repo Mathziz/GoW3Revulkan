@@ -1563,7 +1563,7 @@ void Renderer::Impl::ImageMemory(const VkMemoryRequirements& r, Tex& t, bool las
                 if (lo + n > at + r.size) b.free.emplace(at + r.size, lo + n - at - r.size);
                 image_free[lasting] -= r.size, t.mem = b.mem, t.mem_offset = at, t.mem_size = r.size;
                 t.host = !(mem.memoryTypes[b.type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                image_bytes[t.host] += r.size, image_made[t.host] += r.size;
+                GOW3_DIAG image_bytes[t.host] += r.size, image_made[t.host] += r.size;
                 return;
             }
         }
@@ -1573,12 +1573,12 @@ void Renderer::Impl::ImageMemory(const VkMemoryRequirements& r, Tex& t, bool las
     if (t.mem)
         t.alloc_size = r.size, dedicated_images += r.size,
         t.host = chosen != ~0u && !(mem.memoryTypes[chosen].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (t.mem) image_bytes[t.host] += r.size, image_made[t.host] += r.size;
+    if (t.mem && DebugEnabled()) image_bytes[t.host] += r.size, image_made[t.host] += r.size;
 }
 
 void Renderer::Impl::FreeImage(const Tex& t) {
     vkDestroyImageView(dev, t.view, nullptr), vkDestroyImage(dev, t.img, nullptr);
-    if (t.mem) {
+    if (t.mem && DebugEnabled()) {
         const u64 n = t.mem_size ? t.mem_size : t.alloc_size;
         image_bytes[t.host] -= n, image_freed[t.host] += n;
     }

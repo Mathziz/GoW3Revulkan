@@ -1343,7 +1343,8 @@ Renderer::Impl::Tex Renderer::Impl::HostImage(VkFormat fmt, u32 w, u32 h, VkImag
     if (type == ~0u || vkAllocateMemory(dev, &ai, nullptr, &t.mem) != VK_SUCCESS) return vkDestroyImage(dev, t.img, nullptr), Tex{};
     t.view = vkBindImageMemory(dev, t.img, t.mem, 0) == VK_SUCCESS ? View(t.img, VK_IMAGE_VIEW_TYPE_2D, fmt, {aspect, 0, 1, 0, 1}, {}, usage) : VK_NULL_HANDLE;
     if (!t.view) return vkDestroyImage(dev, t.img, nullptr), vkFreeMemory(dev, t.mem, nullptr), Tex{};
-    t.alloc_size = r.size, t.host = true, dedicated_images += r.size, image_bytes[1] += r.size, image_made[1] += r.size;
+    t.alloc_size = r.size, t.host = true, dedicated_images += r.size;
+    GOW3_DIAG image_bytes[1] += r.size, image_made[1] += r.size;
     return t;
 }
 
