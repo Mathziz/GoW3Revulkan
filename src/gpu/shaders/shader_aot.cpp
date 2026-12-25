@@ -363,7 +363,7 @@ bool ValidPipeline(const ContractedPipeline& p, const std::unordered_map<u64, u8
     const auto is = [&](u64 key, Gcn::Stage stage) { const auto it = stages.find(key); return it != stages.end() && it->second == u8(stage); };
     constexpr u8 kFlags = FixedPipelineState::kNegOne | FixedPipelineState::kDepthClamp | FixedPipelineState::kAlphaToCoverage | FixedPipelineState::kHasPs |
                           FixedPipelineState::kHasGs;
-    constexpr u32 kAttachments = u32(std::size(s.blend));
+    constexpr u32 kAttachments = u32(std::extent_v<decltype(FixedPipelineState::blend)>);
     if (p.vs_key != kClearRectVsKey && !is(p.vs_key, Gcn::Stage::Vertex)) return false;
     if (((s.flags & FixedPipelineState::kHasPs) != 0) != (p.ps_key != 0) || (p.ps_key && !is(p.ps_key, Gcn::Stage::Pixel))) return false;
     if (((s.flags & FixedPipelineState::kHasGs) != 0) != (p.gs_mask != 0) || (s.flags & ~kFlags)) return false;
