@@ -25,7 +25,7 @@
 namespace Gow3::Vulkan {
 namespace {
 Device context;
-std::mutex queue_mutex;
+std::mutex queue_mutex, copy_queue_mutex;
 
 const char* DeviceTypeName(VkPhysicalDeviceType type) {
     switch (type) {
@@ -44,6 +44,7 @@ void Check(VkResult result, const char* what) {
 
 const Device& Get() { return context; }
 std::mutex& QueueMutex() { return queue_mutex; }
+std::mutex& CopyQueueMutex() { return copy_queue_mutex; }
 
 void Initialize(SDL_Window* window) {
     u32 extension_count{};
@@ -1032,8 +1033,8 @@ void Renderer::Impl::TempLost(const char* where, VkResult r, bool gpu_thread) { 
         }
         for (auto& v : vendor) note(std::format("vendor '{}' code {:#x} data {:#x}", v.description, v.vendorFaultCode, v.vendorFaultData));
     }
-    // Another thread reads only the shared queue's, while its lock is free: the GPU thread submits to the copy queues without one,
-    // and when stuck in a queue call it holds this one.
+    // Another thread reads only the shared queue's, while its lock is free: the GPU thread may be submitting to a copy queue, and
+    // when stuck in a call on this one it holds its lock.
     std::unique_lock shared_queue(*queue_lock, std::defer_lock);
     if (temp_get_checks && !gpu_thread && !shared_queue.try_lock()) note("checkpoints not read: the shared queue is in use");
     else if (temp_get_checks)

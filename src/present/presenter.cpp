@@ -401,10 +401,13 @@ bool CreateSwapchain() {
         std::clamp(u32(width), caps.minImageExtent.width, caps.maxImageExtent.width),
         std::clamp(u32(height), caps.minImageExtent.height, caps.maxImageExtent.height)};
     if (!extent.width || !extent.height) return false;
+    VkResult idle;
     {
-        std::scoped_lock lock(Vulkan::QueueMutex());
-        vkDeviceWaitIdle(device);
+        // No other thread may use any queue of the device meanwhile. Released before Detach takes handle_mutex: Present takes that first.
+        std::scoped_lock lock(Vulkan::QueueMutex(), Vulkan::CopyQueueMutex());
+        idle = vkDeviceWaitIdle(device);
     }
+    Check(idle, "Wait for the device");
     if (auto* t = timing.load(std::memory_order_acquire)) t->Detach();
     DestroySwapchainViews();
 #ifdef _WIN32

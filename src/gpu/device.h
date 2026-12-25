@@ -113,6 +113,7 @@ struct Device {
 void Initialize(SDL_Window* window);
 const Device& Get();
 std::mutex& QueueMutex();  // every use of the shared queue (renderer and presentation threads)
+std::mutex& CopyQueueMutex();  // every use of the renderer's copy queues; vkDeviceWaitIdle needs both
 // What Check throws: the message names the call and its code, `result` keeps the code for a catch that tells device loss apart.
 struct Error : std::runtime_error {
     VkResult result;

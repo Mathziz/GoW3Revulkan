@@ -1164,7 +1164,7 @@ struct Renderer::Impl {
     static inline thread_local bool in_worker = false;                // recording a parallel block
     VkQueue xfer = VK_NULL_HANDLE;
     std::mutex own_xfer_lock;
-    std::mutex* xfer_lock = &own_xfer_lock;  // queue_lock itself when the GPU has no second queue (xfer == queue)
+    std::mutex* xfer_lock = &own_xfer_lock;  // `xfer` and `rbq`; queue_lock itself when the GPU has no second queue (xfer == queue)
     VkSemaphore copied = VK_NULL_HANDLE, bound_sem = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<VkBufferCopy> back;  // GPU writes copied to `rb`: guest address, rb offset, size

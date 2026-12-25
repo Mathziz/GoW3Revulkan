@@ -28,7 +28,8 @@ struct TempTimer {
         GOW3_DIAG ns.fetch_add(std::uint64_t((std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed), n.fetch_add(1, std::memory_order_relaxed);
     }
 };
-// A device created elsewhere (the game window's, through CreateDevice in device.h); `queue_lock` guards the shared queue.
+// A device created elsewhere (the game window's, through CreateDevice in device.h); `queue_lock` guards the shared queue,
+// `xfer_lock` the copy queues.
 struct External {
     VkInstance instance;
     VkPhysicalDevice physical;
@@ -36,6 +37,7 @@ struct External {
     VkQueue queue;
     std::uint32_t family;
     std::mutex* queue_lock;
+    std::mutex* xfer_lock;
 };
 
 // A render target's image (layout GENERAL), for presentation.

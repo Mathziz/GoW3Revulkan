@@ -246,7 +246,7 @@ Gpu::Renderer* Renderer() {
     Gpu::frame_phase.store("starting the renderer", std::memory_order_relaxed);
     auto r = std::make_unique<Gpu::Renderer>();
     std::string error;
-    if (!r->Init(Gpu::External{vk.instance, vk.physical, vk.device, vk.queue, vk.family, &Vulkan::QueueMutex()}, error)) {
+    if (!r->Init(Gpu::External{vk.instance, vk.physical, vk.device, vk.queue, vk.family, &Vulkan::QueueMutex(), &Vulkan::CopyQueueMutex()}, error)) {
         Log("Renderer: " + error + "; the GPU stays null");
         render_off.store(true, std::memory_order_release);
         return nullptr;

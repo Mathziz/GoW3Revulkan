@@ -424,6 +424,7 @@ Renderer::~Renderer() {
 bool Renderer::Init(const External& e, std::string& error) {
     d->owned = false;
     d->inst = e.instance, d->pd = e.physical, d->dev = e.device, d->queue = e.queue, d->family = e.family, d->queue_lock = e.queue_lock;
+    d->xfer_lock = e.xfer_lock;
     return d->Setup(error);
 }
 void Renderer::SetTracker(std::function<bool(std::uint64_t, std::uint64_t)> track) { d->track = std::move(track); }
@@ -2192,6 +2193,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     }
     if (rb_async) {
         const VkPipelineStageFlags rb_wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        std::scoped_lock lock(*r.xfer_lock);
         // The frame's semaphore only when the frame went: a readback that waits for nothing still signals the fence.
         const VkSubmitInfo ri{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, submitted == VK_SUCCESS ? 1u : 0u, &r.rendered, &rb_wait_stage, 1, &r.rb_cmd};
         temp_call = "readback submit", submitted = vkQueueSubmit(r.rbq, 1, &ri, r.fence), temp_call = nullptr;
