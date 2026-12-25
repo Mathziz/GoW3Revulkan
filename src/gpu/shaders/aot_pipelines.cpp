@@ -206,6 +206,26 @@ void Renderer::Impl::AotPipelines(const std::vector<ContractedPipeline>& derived
         return it->second;
     };
 
+    // The tail of both paths: cached in the driver, over the lazy budget, or compiled. `make(cached_only)` builds the pipeline.
+    const auto finish = [&](const GraphicsPipelineKey& gk, u32 rank, auto&& make) {
+        const auto keep = [&](const CompiledPipeline& pl) {
+            vkDestroyPipeline(dev, pl.main, nullptr);
+            if (pl.square) vkDestroyPipeline(dev, pl.square, nullptr);
+            ManifestAdd(manifest_gfx, gk.Hash());
+        };
+        if (const CompiledPipeline hit = make(true); hit.main) {
+            keep(hit);
+            ++pl_cached;
+        } else if (rank && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
+            ++pl_skipped;
+        } else if (const CompiledPipeline built = make(false); built.main) {
+            keep(built);
+            ++pl_compiled;
+        } else {
+            ++pl_failed;
+        }
+        cache.PipelineCompleted();
+    };
     const auto check = [&](const PlJob& job) {
         const GraphicsPipelineKey& gk = job.gkey;
         u64 vs_content = 0, ps_content = 0;
@@ -242,54 +262,12 @@ void Renderer::Impl::AotPipelines(const std::vector<ContractedPipeline>& derived
                 return;
             }
             const VkPipeline libs[4]{vi, prerast, fs, foi};
-            if (const CompiledPipeline hit = LinkGplPair(libs, foi_sq, true, true); hit.main) {
-                vkDestroyPipeline(dev, hit.main, nullptr);
-                if (hit.square) vkDestroyPipeline(dev, hit.square, nullptr);
-                ManifestAdd(manifest_gfx, gk.Hash());
-                ++pl_cached;
-                cache.PipelineCompleted();
-                return;
-            }
-            if (job.rank && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
-                ++pl_skipped;
-                cache.PipelineCompleted();
-                return;
-            }
-            if (const CompiledPipeline built = LinkGplPair(libs, foi_sq, true, false); built.main) {
-                vkDestroyPipeline(dev, built.main, nullptr);
-                if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
-                ManifestAdd(manifest_gfx, gk.Hash());
-                ++pl_compiled;
-            } else {
-                ++pl_failed;
-            }
-            cache.PipelineCompleted();
+            finish(gk, job.rank, [&](bool cached_only) { return LinkGplPair(libs, foi_sq, true, cached_only); });
             return;
         }
         const ShaderRef vs_ref{gk.vs_key, VK_NULL_HANDLE, vs_mod, VK_NULL_HANDLE};
         const ShaderRef ps_ref{gk.ps_key, VK_NULL_HANDLE, ps_mod, VK_NULL_HANDLE};
-        if (const CompiledPipeline hit = CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, true); hit.main) {
-            vkDestroyPipeline(dev, hit.main, nullptr);
-            if (hit.square) vkDestroyPipeline(dev, hit.square, nullptr);
-            ManifestAdd(manifest_gfx, gk.Hash());
-            ++pl_cached;
-            cache.PipelineCompleted();
-            return;
-        }
-        if (job.rank && wad_compiled.fetch_add(1, std::memory_order_relaxed) >= wad_pl_budget) {
-            ++pl_skipped;
-            cache.PipelineCompleted();
-            return;
-        }
-        if (const CompiledPipeline built = CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, false); built.main) {
-            vkDestroyPipeline(dev, built.main, nullptr);
-            if (built.square) vkDestroyPipeline(dev, built.square, nullptr);
-            ManifestAdd(manifest_gfx, gk.Hash());
-            ++pl_compiled;
-        } else {
-            ++pl_failed;
-        }
-        cache.PipelineCompleted();
+        finish(gk, job.rank, [&](bool cached_only) { return CreateMonolithicPipeline(vs_ref, ps_ref, gs_ref, gk.state, cached_only); });
     };
     // In slices, each slice's VS/PS libraries and modules destroyed before the next one makes its own: NVIDIA 582.78 keeps
     // the code heap its libraries grew (+127 MB with 15.9k alive at once, none of it back once destroyed) but reuses it. A
