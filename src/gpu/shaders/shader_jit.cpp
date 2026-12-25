@@ -173,29 +173,31 @@ u64 Renderer::Impl::Enqueue(Gcn::Stage stage, u64 prog, const u32* user, const C
 
 std::shared_future<Compiled> Renderer::Impl::Async(Gcn::Stage stage, u64 prog, const Prepared& p, bool miss, bool waited) {
     stall_compiles.fetch_add(1, std::memory_order_relaxed);
-    // What makes it a new variant: the parts of its key (Prepare, Shader) against its program's last variant. The PS state
-    // runs from ps_input_ena to mrt_map in Gcn::Input.
-    const Gcn::Input& pin = p.in;
-    Variant now{::Gpu::PieceHash::ShaderCode(pin.code.data(), pin.code.size_bytes()), ::Gpu::PieceHash::ShaderCode(pin.fetch.data(), pin.fetch.size_bytes()),
-                ::Gpu::PieceHash::ShaderVariant(&pin.ps_input_ena, size_t((const char*)pin.threads - (const char*)&pin.ps_input_ena)), ::Gpu::PieceHash::ShaderVariant(pin.threads, sizeof(pin.threads)),
-                pin.rsrc1, pin.rsrc2, p.rect, p.spec};
     Stats::Compile rec{prog, p.key, (u32)stage, miss ? 0u : 1u << 31, ~0u};
-    auto pack = [](const Gcn::SlotSpec& s, u32* w) {
-        w[0] = u32(s.dim) | u32(s.cls) << 4 | s.unnormalized << 8 | s.degamma << 9 | s.srgb << 10 | s.vfmt << 11 | u32(s.dfmt) << 12 | u32(s.nfmt) << 16 | u32(s.dst_sel) << 20;
-        w[1] = s.part;
-    };
-    if (auto [it, first] = variants.try_emplace(prog | (u64)stage); first) {
-        rec.changed |= 1, it->second = std::move(now);
-    } else {
-        Variant& v = it->second;
-        rec.changed |= (v.code != now.code) << 1 | (v.fetch != now.fetch) << 2 | (v.rsrc1 != now.rsrc1) << 3 | (v.rsrc2 != now.rsrc2) << 4 |
-                       (v.rect != now.rect) << 5 | (v.spec.size() != now.spec.size()) << 6 | (v.ps != now.ps) << 8 | (v.threads != now.threads) << 9;
-        for (size_t k = 0; k < std::min(v.spec.size(), now.spec.size()); ++k)
-            if (Gcn::Pack(v.spec[k]) != Gcn::Pack(now.spec[k])) {
-                rec.changed |= 128, rec.slot = u32(k), pack(v.spec[k], rec.was), pack(now.spec[k], rec.now);
-                break;
-            }
-        v = std::move(now);
+    if (DebugEnabled()) {  // the frame recorder is what reads rec.changed, and only a debug run has one
+        // What makes it a new variant: the parts of its key (Prepare, Shader) against its program's last variant. The PS state
+        // runs from ps_input_ena to mrt_map in Gcn::Input.
+        const Gcn::Input& pin = p.in;
+        Variant now{::Gpu::PieceHash::ShaderCode(pin.code.data(), pin.code.size_bytes()), ::Gpu::PieceHash::ShaderCode(pin.fetch.data(), pin.fetch.size_bytes()),
+                    ::Gpu::PieceHash::ShaderVariant(&pin.ps_input_ena, size_t((const char*)pin.threads - (const char*)&pin.ps_input_ena)), ::Gpu::PieceHash::ShaderVariant(pin.threads, sizeof(pin.threads)),
+                    pin.rsrc1, pin.rsrc2, p.rect, p.spec};
+        auto pack = [](const Gcn::SlotSpec& s, u32* w) {
+            w[0] = u32(s.dim) | u32(s.cls) << 4 | s.unnormalized << 8 | s.degamma << 9 | s.srgb << 10 | s.vfmt << 11 | u32(s.dfmt) << 12 | u32(s.nfmt) << 16 | u32(s.dst_sel) << 20;
+            w[1] = s.part;
+        };
+        if (auto [it, first] = variants.try_emplace(prog | (u64)stage); first) {
+            rec.changed |= 1, it->second = std::move(now);
+        } else {
+            Variant& v = it->second;
+            rec.changed |= (v.code != now.code) << 1 | (v.fetch != now.fetch) << 2 | (v.rsrc1 != now.rsrc1) << 3 | (v.rsrc2 != now.rsrc2) << 4 |
+                           (v.rect != now.rect) << 5 | (v.spec.size() != now.spec.size()) << 6 | (v.ps != now.ps) << 8 | (v.threads != now.threads) << 9;
+            for (size_t k = 0; k < std::min(v.spec.size(), now.spec.size()); ++k)
+                if (Gcn::Pack(v.spec[k]) != Gcn::Pack(now.spec[k])) {
+                    rec.changed |= 128, rec.slot = u32(k), pack(v.spec[k], rec.was), pack(now.spec[k], rec.now);
+                    break;
+                }
+            v = std::move(now);
+        }
     }
     ShaderCache::Instance().Queued();
     auto task = std::make_shared<std::packaged_task<Compiled()>>([this, stage, prog, key = p.key, rec, in = p.in, waited,
