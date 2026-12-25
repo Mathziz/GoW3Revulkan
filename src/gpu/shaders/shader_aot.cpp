@@ -1104,7 +1104,7 @@ void Renderer::Impl::AotBuild() {
 
     std::vector<std::vector<u64>> wad_keys(index.files.size()), wad_binaries(index.files.size());
     // emitted: SPIR-V made by the translator; stored: of those, the SPIR-V the cache did not hold; binaries: the driver's compiles
-    // (a content is compiled once). The times are the TEMP split of a job.
+    // (a content is compiled once). The times are a job's split.
     std::atomic<u32> emitted = 0, stored = 0, binaries = 0, missing = 0, failed = 0;
     std::atomic<u64> spirv_bytes = 0, binary_bytes = 0, emit_ns = 0, driver_ns = 0;
     std::unordered_set<u64> building;  // binary keys being compiled by a job (under `lock`)
@@ -1224,7 +1224,7 @@ void Renderer::Impl::AotBuild() {
     for (Job& job : jobs) place(job);
     // Grouped by WAD (each by its first file, in the order the runs met them): the file keeps what a WAD's runs used together.
     std::stable_sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return (a.files.empty() ? ~0u : a.files[0]) < (b.files.empty() ? ~0u : b.files[0]); });
-    {   // TEMP: why recipes have no code (stage: found by code hash only / not found at all)
+    {   // why recipes have no code (stage: found by code hash only / not found at all)
         std::map<std::string, u32> lost;
         for (const Job& job : jobs)
             if (!job.prog) ++lost[std::format("stage {} fetch {} code {}", job.recipe.h.stage, job.recipe.h.fetch_hash ? "yes" : "none", by_code.contains(job.recipe.h.code_hash) ? "known" : "unknown")];
@@ -1281,7 +1281,7 @@ void Renderer::Impl::AotBuild() {
             if (!file.fatal.empty()) Say("AOT:   unreadable: %s\n", file.fatal.c_str());
         std::vector<Contracted> contracts;
         Contracts(*catalog, contracts, need_pl ? &contract.pipelines : nullptr);
-        {   // TEMP: how many of the player's recipes the contract predicted (all / with the engine's own fetch shader), and per path
+        {   // how many of the player's recipes the contract predicted (all / with the engine's own fetch shader), and per path
             std::unordered_map<u64, u32> have;  // key -> paths
             u32 made[kContractPaths]{}, hits[kContractPaths]{}, alone[kContractPaths]{};
             for (const Contracted& c : contracts) {
