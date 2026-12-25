@@ -1183,9 +1183,8 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
         // The PS's OrbShdr hash names it across runs and WAD loads (its address does not); serial recording under prof.
         u64 ps_hash = 0;
         if (ps_addr) {
-            auto [it, fresh] = orb_hash_cache.try_emplace(ps_addr, 0);
-            if (fresh) it->second = OrbShaderHash(ps_addr, cpu);
-            ps_hash = it->second;
+            const u64* known = orb_hash_cache.Find(ps_addr);
+            ps_hash = known ? *known : (orb_hash_cache[ps_addr] = OrbShaderHash(ps_addr, cpu));
         }
         const std::string blend = color_count && bs.blend[0] ? std::format("{}/{} op {}", u32(bs.eq[0].srcColorBlendFactor), u32(bs.eq[0].dstColorBlendFactor),
                                                                               u32(bs.eq[0].colorBlendOp))

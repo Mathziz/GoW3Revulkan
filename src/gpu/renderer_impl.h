@@ -157,7 +157,7 @@ struct Renderer::Impl {
     }
     bool mb_seen_blur = false;
     std::vector<Pos> skipped_draws;
-    std::unordered_map<u64, u64> orb_hash_cache;
+    Flat<u64> orb_hash_cache;
     static u64 OrbShaderHash(u64 prog, const CpuRead& cpu);
     bool ShouldSkipMotionBlur(const CpuRead& cpu);
     VkDevice dev = VK_NULL_HANDLE;

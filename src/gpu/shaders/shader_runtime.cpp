@@ -155,9 +155,8 @@ bool Renderer::Impl::ShouldSkipMotionBlur(const CpuRead& cpu) {
         mb_seen_blur = false;
         return false;
     }
-    auto [it, fresh] = orb_hash_cache.try_emplace(ps_addr, 0);
-    if (fresh) it->second = OrbShaderHash(ps_addr, cpu);
-    const u64 hash = it->second;
+    const u64* known = orb_hash_cache.Find(ps_addr);  // 0 is a cached answer too: a program without the footer
+    const u64 hash = known ? *known : (orb_hash_cache[ps_addr] = OrbShaderHash(ps_addr, cpu));
     if (hash == kMotionBlurPassOrbHash) {
         mb_seen_blur = true;
         return true;
