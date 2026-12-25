@@ -38,6 +38,20 @@ using Aot::NegativeReason;
 // The AOT report: the console and gow3.log.
 [[gnu::format(printf, 1, 2)]] void Say(const char* format, ...);
 
+// body(k) for every k < count on the shader threads; returns when all are done.
+void RunParallel(size_t count, auto&& body) {
+    std::atomic<size_t> next = 0;
+    std::vector<std::jthread> workers;
+    for (unsigned t = 0; t < Gow3::Cpu::plan.shader_threads; ++t)
+        workers.emplace_back([&] {
+            for (size_t k; (k = next++) < count;) try {
+                body(k);
+            } catch (const std::exception& e) {
+                Say("AOT: %s\n", e.what());
+            }
+        });
+}
+
 // The contract of the game's data (what shader_contract.cpp derives from reading the EBOOT and every WAD), kept so the next
 // launches do not read them again: each variant with where its code lies in the parser's files. Only a complete reading is
 // kept, and only while the game's files, the sample class and the versions of what it derives are what it was made from.

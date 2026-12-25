@@ -1099,6 +1099,9 @@ struct Renderer::Impl {
     void Queue(std::function<void()> task, u32 priority);
     void StopCompilers();
     void AotBuild();
+    // AotBuild's last phase. `derived`: the contract's pipelines; `met_keys` and `met_ps` order and gate them (the recipes').
+    void AotPipelines(const std::vector<ContractedPipeline>& derived, std::vector<u64> compute_keys,
+                      const std::unordered_set<u64>& met_keys, const std::unordered_set<u64>& met_ps);
     // shader_contract.cpp: the draw configurations the catalog implies, as recipes (translation keys the runtime would compute),
     // and the pipelines they imply (gated on PS programs the recipes must meet, scene sample count 0).
     void Contracts(const Catalog::Data& data, std::vector<Contracted>& out, std::vector<ContractedPipeline>* pipelines_out);
