@@ -863,15 +863,27 @@ void Renderer::Impl::RecordSend(VkCommandBuffer c) {
 
 void Renderer::Impl::Send() {
     if (!use_stage_dev || sent == pending.size()) return;
+    const size_t sent_before = sent;
     const VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkResetCommandBuffer(send_cmd, 0), vkBeginCommandBuffer(send_cmd, &bi);
-    TempLabel(send_cmd, "mirror send");  // TEMP perf
-    RecordSend(send_cmd);
-    TempLabelEnd(send_cmd);  // TEMP perf
-    vkEndCommandBuffer(send_cmd);
-    const VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &send_cmd};
-    std::scoped_lock lock(*xfer_lock);
-    TempLost("send submit", vkQueueSubmit(xfer, 1, &si, VK_NULL_HANDLE));  // TEMP fault
+    const char* step = "send recording";
+    VkResult result = vkResetCommandBuffer(send_cmd, 0);
+    if (result == VK_SUCCESS) result = vkBeginCommandBuffer(send_cmd, &bi);
+    if (result == VK_SUCCESS) {
+        TempLabel(send_cmd, "mirror send");  // TEMP perf
+        RecordSend(send_cmd);
+        TempLabelEnd(send_cmd);  // TEMP perf
+        result = vkEndCommandBuffer(send_cmd);
+    }
+    if (result == VK_SUCCESS) {
+        const VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &send_cmd};
+        std::scoped_lock lock(*xfer_lock);
+        step = "send submit", result = vkQueueSubmit(xfer, 1, &si, VK_NULL_HANDLE);
+        TempLost(step, result);  // TEMP fault
+    }
+    if (result == VK_SUCCESS) return;
+    // Nothing reached the VRAM twins, and Flush would copy their old bytes: the frame's own upload submit sends these.
+    sent = sent_before;
+    QueueError(step, result);
 }
 
 // Staged guest writes -> mirror, recorded at the start of the frame's command buffer: the sent ones from VRAM. Bytes whose
