@@ -35,11 +35,21 @@ SHAD_NO_INLINE void ShowFatal(const char* file, int line, const char* func,
     ShowFatalError(detail);
 }
 
+// VLog does not write the location, so it goes in the text, before the message.
+template <typename... Args>
+SHAD_NO_INLINE void LogFatal(const char* file, int line, const char* func,
+                             fmt::format_string<Args...> format, Args&... args) {
+    char message[2048];
+    *fmt::vformat_to_n(message, sizeof(message) - 1, format.get(), fmt::make_format_args(args...)).out = '\0';
+    const char* text = message;
+    Common::Log::VLog(Common::Log::Class::Debug, Common::Log::Level::Critical, file, line, func,
+                      "{}:{} ({}): {}", fmt::make_format_args(file, line, func, text));
+}
+
 template <typename... Args>
 SHAD_NO_INLINE void AssertFail(const char* file, int line, const char* func,
                                fmt::format_string<Args...> format, Args... args) {
-    Common::Log::VLog(Common::Log::Class::Debug, Common::Log::Level::Critical, file, line, func,
-                      format, fmt::make_format_args(args...));
+    LogFatal(file, line, func, format, args...);
     ShowFatal(file, line, func, format, args...);
     assert_fail_impl();
 }
@@ -47,8 +57,7 @@ SHAD_NO_INLINE void AssertFail(const char* file, int line, const char* func,
 template <typename... Args>
 [[noreturn]] SHAD_NO_INLINE void UnreachableFail(const char* file, int line, const char* func,
                                                  fmt::format_string<Args...> format, Args... args) {
-    Common::Log::VLog(Common::Log::Class::Debug, Common::Log::Level::Critical, file, line, func,
-                      format, fmt::make_format_args(args...));
+    LogFatal(file, line, func, format, args...);
     ShowFatal(file, line, func, format, args...);
     unreachable_impl();
 }

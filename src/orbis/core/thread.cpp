@@ -31,9 +31,19 @@ int NativeThread::Create(ThreadFunc func, void* arg) {
     pthread_t* pthr = reinterpret_cast<pthread_t*>(&native_handle);
     return pthread_create(pthr, nullptr, func, arg);
 #else
-    native_handle = CreateThread(nullptr, 0, func, arg, 0, nullptr);
-    if (native_handle == nullptr) {
+    // Suspended until the handle is stored: a short thread may get to Exit before CreateThread returns.
+    const HANDLE thread = CreateThread(nullptr, 0, func, arg, CREATE_SUSPENDED, nullptr);
+    if (thread == nullptr) {
         return GetLastError();
+    }
+    native_handle = thread;
+    // Once resumed, the new thread owns the members and clears them in Exit: only the local is used here.
+    if (ResumeThread(thread) == static_cast<DWORD>(-1)) {
+        const DWORD error = GetLastError();
+        native_handle = nullptr;
+        TerminateThread(thread, 0); // it never ran
+        CloseHandle(thread);
+        return error;
     }
     return 0;
 #endif
