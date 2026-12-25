@@ -14,7 +14,6 @@
 #include "orbis/internals/sysmodule/sysmodule_internal.h"
 #include "orbis/internals/sysmodule/sysmodule_table.h"
 #include "orbis/core/linker.h"
-#include "main/host_services.h"
 
 namespace Libraries::SysModule {
 
