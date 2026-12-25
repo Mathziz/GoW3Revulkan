@@ -1,17 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The pipelines a run made and used, written to logs/pipelines.bin (tools/plstat reads it).
 #include "gpu/shaders/shader_runtime.h"
-#include <bit>
-#include <cerrno>
-#include <charconv>
 #include <cstddef>
-#include <limits>
 #include <system_error>
-#ifndef _WIN32
-#include <csignal>
-#endif
-#include <zstd.h>
-#include "gpu/shaders/shader_aot.h"
 #include "gpu/renderer_impl.h"
 #include "main/host.h"
 

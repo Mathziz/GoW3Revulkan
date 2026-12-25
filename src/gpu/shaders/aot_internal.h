@@ -3,17 +3,9 @@
 // aot_sets.cpp (the key inventories).
 #include "gpu/shaders/shader_aot.h"
 #include <array>
-#include <bit>
-#include <cstdarg>
 #include <cstddef>
-#include <cstdlib>
-#include <limits>
-#include <memory>
 #include <optional>
 #include <string_view>
-#include <tuple>
-#include <deque>
-#include <map>
 #include <utility>
 #ifndef _WIN32
 #include <cerrno>

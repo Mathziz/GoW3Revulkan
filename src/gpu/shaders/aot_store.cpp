@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The kept contract of the game's data and the refused predictions, on disk.
 #include "gpu/shaders/aot_internal.h"
+#include <bit>
+#include <cstdarg>
+#include <limits>
 
 namespace Gpu::AotDetail {
 

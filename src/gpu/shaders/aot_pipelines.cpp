@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The AOT build's last phase: the pipelines of the recipes and of the game's data, checked against the manifest and made.
 #include "gpu/shaders/aot_internal.h"
+#include <memory>
+#include <tuple>
 
 namespace Gpu {
 using namespace AotDetail;

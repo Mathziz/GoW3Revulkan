@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The driver's pipeline cache and the manifest of what it holds (.g3p): loaded, checked and saved.
 #include "gpu/shaders/shader_runtime.h"
-#include <bit>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
