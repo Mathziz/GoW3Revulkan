@@ -1573,7 +1573,10 @@ void Renderer::Impl::ImageMemory(const VkMemoryRequirements& r, Tex& t, bool las
     if (t.mem)
         t.alloc_size = r.size, dedicated_images += r.size,
         t.host = chosen != ~0u && !(mem.memoryTypes[chosen].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (t.mem && DebugEnabled()) image_bytes[t.host] += r.size, image_made[t.host] += r.size;
+    if (t.mem && DebugEnabled()) {
+        image_bytes[t.host] += r.size, image_made[t.host] += r.size;
+        if (t.host) dedicated_host += r.size;
+    }
 }
 
 void Renderer::Impl::FreeImage(const Tex& t) {
@@ -1581,6 +1584,7 @@ void Renderer::Impl::FreeImage(const Tex& t) {
     if (t.mem && DebugEnabled()) {
         const u64 n = t.mem_size ? t.mem_size : t.alloc_size;
         image_bytes[t.host] -= n, image_freed[t.host] += n;
+        if (t.host && !t.mem_size) dedicated_host -= n;
     }
     if (!t.mem_size) return dedicated_images -= t.alloc_size, vkFreeMemory(dev, t.mem, nullptr);
     VkDeviceMemory empty = VK_NULL_HANDLE;

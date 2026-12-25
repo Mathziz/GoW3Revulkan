@@ -458,6 +458,7 @@ Stats& Renderer::GetStats() {
         }
         s.vram_mb[0] = float(d->mirror_chunks.load(std::memory_order_relaxed)) * mb;
         s.vram_mb[3] = float(d->dedicated_images.load(std::memory_order_relaxed)) * mb;
+        s.dedicated_host_mb = float(d->dedicated_host.load(std::memory_order_relaxed)) * mb;
         s.vram_mb[4] = float(d->device_buffers.load(std::memory_order_relaxed)) * mb;
         s.vram_mb[7] = float(d->host_buffers.load(std::memory_order_relaxed)) * mb;
         s.vram_textures = u32(d->textures.size());
@@ -1346,7 +1347,7 @@ Renderer::Impl::Tex Renderer::Impl::HostImage(VkFormat fmt, u32 w, u32 h, VkImag
     t.view = vkBindImageMemory(dev, t.img, t.mem, 0) == VK_SUCCESS ? View(t.img, VK_IMAGE_VIEW_TYPE_2D, fmt, {aspect, 0, 1, 0, 1}, {}, usage) : VK_NULL_HANDLE;
     if (!t.view) return vkDestroyImage(dev, t.img, nullptr), vkFreeMemory(dev, t.mem, nullptr), Tex{};
     t.alloc_size = r.size, t.host = true, dedicated_images += r.size;
-    GOW3_DIAG image_bytes[1] += r.size, image_made[1] += r.size;
+    GOW3_DIAG image_bytes[1] += r.size, image_made[1] += r.size, dedicated_host += r.size;
     return t;
 }
 

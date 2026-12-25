@@ -398,9 +398,9 @@ void LogTempStats() {
         const auto& s = r->GetStats();
         // Images by place, and their in- and outflow this second (texture streaming's balance), against the driver's budget.
         static double made[2], freed[2];
-        Log(std::format("TEMP vram MB: mirror {:.0f}, image blocks {:.0f} (free {:.0f}, targets {:.0f}, draining {:.0f}), dedicated images {:.0f}, device buffers {:.0f}, host buffers {:.0f}; {} guest textures held; "
+        Log(std::format("TEMP vram MB: mirror {:.0f}, image blocks {:.0f} (free {:.0f}, targets {:.0f}, draining {:.0f}), dedicated images VRAM {:.0f} RAM {:.0f}, device buffers {:.0f}, host buffers {:.0f}; {} guest textures held; "
                         "images VRAM {:.0f} (+{:.1f} -{:.1f}) RAM {:.0f} (+{:.1f} -{:.1f}); {}",
-                        s.vram_mb[0], s.vram_mb[1], s.vram_mb[2], s.vram_mb[5], s.vram_mb[6], s.vram_mb[3], s.vram_mb[4], s.vram_mb[7], s.vram_textures,
+                        s.vram_mb[0], s.vram_mb[1], s.vram_mb[2], s.vram_mb[5], s.vram_mb[6], s.vram_mb[3] - s.dedicated_host_mb, s.dedicated_host_mb, s.vram_mb[4], s.vram_mb[7], s.vram_textures,
                         s.image_mb[0], s.image_made_mb[0] - made[0], s.image_freed_mb[0] - freed[0], s.image_mb[1], s.image_made_mb[1] - made[1],
                         s.image_freed_mb[1] - freed[1], r->MemoryBudget()));
         for (int k = 0; k < 2; ++k) made[k] = s.image_made_mb[k], freed[k] = s.image_freed_mb[k];

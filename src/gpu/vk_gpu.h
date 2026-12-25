@@ -86,6 +86,7 @@ struct Stats {
     // and the guest textures held.
     float vram_mb[8] = {};
     std::uint32_t vram_textures = 0;
+    float dedicated_host_mb = 0;  // debug: the part of the dedicated images in system memory
     // Debug: image memory in VRAM and in system memory (MB), and the MB allocated and freed in each since the start.
     float image_mb[2] = {};
     double image_made_mb[2] = {}, image_freed_mb[2] = {};
