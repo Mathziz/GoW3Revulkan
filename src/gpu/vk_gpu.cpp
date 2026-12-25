@@ -444,6 +444,8 @@ void Renderer::SetMotionBlurFrameTime(float seconds) {
     d->motion_blur_rate = seconds >= 0.00001f && std::isfinite(seconds) ? std::max(1.f, 1.f / (59.94f * seconds)) : 1.f;
 }
 const std::vector<const std::uint32_t*>* Renderer::Effects() const { return d->effects_whole ? &d->effects : nullptr; }
+bool Renderer::BoomOn() { return Impl::boom_on; }
+
 Stats& Renderer::GetStats() {
     GOW3_DIAG {
         constexpr float mb = 1.f / (1 << 20);
@@ -2235,8 +2237,8 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         for (auto [line, n] : Impl::temp_sites) std::fprintf(stderr, "BARSITE line %u: %.1f/frame\n", line, n / 60.0);
         Impl::temp_sites.clear();
     }
-    r.boom_used[r.slot] = std::min(r.boom_next.exchange(0, std::memory_order_relaxed), Impl::kBoomDraws);
     if (Impl::boom_on) {  // this frame's reads, skipped ranges and torn snapshots (its recording threads are done), for FrameDump
+        r.boom_used[r.slot] = std::min(r.boom_next.exchange(0, std::memory_order_relaxed), Impl::kBoomDraws);
         std::scoped_lock lock(r.tear_lock, Impl::read_lock);
         r.stats.frame = r.frame;
         for (auto* v : Impl::read_lists) r.stats.reads.insert(r.stats.reads.end(), v->begin(), v->end()), v->clear();

@@ -155,6 +155,7 @@ public:
     void SetAnisotropy(unsigned level);
     void SetShadows(bool on);  // off: the sun's shadow casters and their projection are skipped
     void SetMotionBlurFrameTime(float seconds);
+    static bool BoomOn();  // GOW3_BOOM: the draws' exploded-vertex and stale-read records, for FrameDump::Boom
 
     // ---- Guest memory, occlusion queries and display surfaces ----
     // Guest memory the GPU may read; staged and copied to the mirror at the next Submit. True when any of it changed.

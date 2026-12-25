@@ -367,9 +367,11 @@ void Render(Gpu::Renderer& r, const std::vector<std::pair<const u32*, u32>>& buf
         for (const auto& notes = stats.notes; notes_logged < notes.size(); ++notes_logged) Log("Renderer: " + notes[notes_logged]);
         for (const auto& line : stats.report) Log("Renderer: " + line);  // TEMP diagnostics
         stats.report.clear();
-        auto staged = mem.offer;
-        staged.insert(staged.end(), mem.deferred.begin(), mem.deferred.end());
-        FrameDump::Boom(stats, mem.regions, staged);
+        if (Gpu::Renderer::BoomOn()) {
+            auto staged = mem.offer;
+            staged.insert(staged.end(), mem.deferred.begin(), mem.deferred.end());
+            FrameDump::Boom(stats, mem.regions, staged);
+        }
     }
 }
 
