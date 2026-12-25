@@ -1296,17 +1296,12 @@ void Renderer::Impl::AotBuild() {
                 for (u32 s = 0; s < 3; ++s) Say("AOT:   %s: %u variants over %zu programs\n", names[s], variants[s], programs[s].size());
             }
             u32 all = 0, hit = 0, with_fetch = 0, hit_fetch = 0;
-            static const bool list_missed = DebugAuto("GOW3_TEMP_AOT_MISSED");  // thousands of lines: debug runs only
             for (const Recipe& r : recipes) {
                 const auto found = have.find(r.Key());
                 const bool in = found != have.end(), vs = !r.fetch.empty();
                 ++all, hit += in, with_fetch += vs, hit_fetch += vs && in;
                 if (in)
                     for (u32 p = 0; p < kContractPaths; ++p) hits[p] += found->second >> p & 1, alone[p] += found->second == 1u << p;
-                if (in || !list_missed) continue;
-                std::string line = std::format("AOT:   missed stage {} code {:016x} mrt0 {:02x} specs", r.h.stage, r.h.code_hash, r.h.mrt_map[0]);
-                for (u64 s : r.spec) line += std::format(" {:x}", s);
-                Say("%s\n", line.c_str());
             }
             Say("AOT: contract predicted %u of %u recipes (%u of %u with a generated fetch shader)\n", hit, all, hit_fetch, with_fetch);
             for (u32 p = 0; p < kContractPaths; ++p)
