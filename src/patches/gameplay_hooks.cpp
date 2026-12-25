@@ -3,6 +3,7 @@
 #include "patches/hooks_internal.h"
 #include "main/config.h"
 #include <cmath>
+#include <cstring>
 #include <immintrin.h>
 
 namespace Gow3::Hooks {

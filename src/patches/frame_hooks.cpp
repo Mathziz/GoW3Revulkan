@@ -7,6 +7,16 @@
 #include "orbis/core/memory.h"
 #include "orbis/internals/kernel/time.h"
 #include "present/presenter.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <span>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
 #include <immintrin.h>
 #ifdef _WIN32
 #include <evntprov.h>

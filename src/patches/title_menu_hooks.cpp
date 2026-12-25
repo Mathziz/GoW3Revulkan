@@ -13,12 +13,16 @@
 #include "ui/settings.h"
 #include "ui/translation.h"
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cstring>
 #include <format>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 #include <SDL3/SDL.h>
 
 namespace Gow3::Hooks {

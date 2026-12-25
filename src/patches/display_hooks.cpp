@@ -5,9 +5,15 @@
 #include "main/host.h"
 #include "orbis/common/util.h"
 #include "orbis/core/file_sys/fs.h"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
+#include <mutex>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Gow3::Hooks {
 namespace {

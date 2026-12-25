@@ -3,11 +3,19 @@
 #include "patches/hooks_internal.h"
 #include "debug/dump_archive.h"
 #include "main/host.h"
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <format>
+#include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <immintrin.h>
 
 namespace Gow3 {

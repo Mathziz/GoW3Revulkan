@@ -4,7 +4,12 @@
 #include "patches/hooks_internal.h"
 #include "main/host.h"
 #include "patches/extras.h"
+#include <algorithm>
 #include <cstring>
+#include <format>
+#include <span>
+#include <stdexcept>
+#include <vector>
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
