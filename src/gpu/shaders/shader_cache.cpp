@@ -28,8 +28,8 @@ const char* CacheName(CacheKind kind) {
 }
 constexpr std::uint32_t kMaxRecord = 256u << 20;
 constexpr int kLevel = 3;                                  // zstd level: a third of level 6's time (0.3 ms for a 58 KB shader) for 10% more bytes
-// kShader and kBinary records are keyed by content (the binary's key comes from the caller); kIndex holds (key, content) pairs and
-// kGlslMap (GLSL hash, content) pairs, each record a compressed batch. A kDict record's `stage` is the type it serves.
+// kShader and kBinary records are keyed by content (the binary's key comes from the caller); kIndex holds (key, content) pairs, each
+// record a compressed batch (kGlslMap: the same from earlier builds, skipped). A kDict record's `stage` is the type it serves.
 enum Type : std::uint32_t { kShader, kBinary, kDict, kWadKeys, kIndex, kGlslMap };
 struct Header {
     std::uint32_t magic = kMagic, format = kFormat, version;
@@ -135,10 +135,11 @@ void ShaderCache::Configure(const std::filesystem::path& d, CacheKind k) {
             if (r.stage < 2) dicts[r.stage]->Load(body, r.packed);
         } else if (r.type == kShader || r.type == kBinary) {
             locs[r.type][r.key] = {at + sizeof(r), r.out_mask, r.packed, r.raw, r.stage};
-        } else if (r.type == kIndex || r.type == kGlslMap) {
+        } else if (r.type == kGlslMap) {  // GLSL links of earlier builds: nothing reads them, what follows them still counts
+        } else if (r.type == kIndex) {
             std::vector<Pair> pairs(r.raw / sizeof(Pair));
             if (r.raw % sizeof(Pair) || ZSTD_decompress(pairs.data(), r.raw, body, r.packed) != r.raw) break;
-            for (const Pair& p : pairs) (r.type == kIndex ? index : glsl_map)[p.a] = p.b;
+            for (const Pair& p : pairs) index[p.a] = p.b;
         } else if (r.type == kWadKeys) {
             std::vector<std::uint64_t> all(r.raw / 8);
             if (r.raw % 8 || ZSTD_decompress(all.data(), r.raw, body, r.packed) != r.raw || all.empty() || all[0] >= all.size()) break;
@@ -157,7 +158,7 @@ void ShaderCache::Configure(const std::filesystem::path& d, CacheKind k) {
     }
     if (!valid) {
         view.reset();
-        locs[0].clear(), locs[1].clear(), index.clear(), glsl_map.clear(), wad_keys.clear();
+        locs[0].clear(), locs[1].clear(), index.clear(), wad_keys.clear();
         for (auto& dict : dicts) dict = std::make_unique<Dict>();
     }
     out.open(file, std::ios::binary | (valid ? std::ios::app : std::ios::trunc));
@@ -210,13 +211,6 @@ bool ShaderCache::ContainsContent(std::uint64_t content) const {
     if (!enabled) return false;
     std::shared_lock l(lock);
     return locs[0].contains(content);
-}
-
-std::uint64_t ShaderCache::GlslContent(std::uint64_t glsl_hash) const {
-    if (!enabled) return 0;
-    std::shared_lock l(lock);
-    const auto it = glsl_map.find(glsl_hash);
-    return it == glsl_map.end() ? 0 : it->second;
 }
 
 bool ShaderCache::ContainsBinary(std::uint64_t key) const {
@@ -385,14 +379,6 @@ void ShaderCache::Link(std::uint64_t key, std::uint64_t content) {
     if (!index.try_emplace(key, content).second) return;
     index_new.push_back({key, content});
     if (index_new.size() >= 4096) PutPairs(kIndex, index_new);
-}
-
-void ShaderCache::LinkGlsl(std::uint64_t glsl_hash, std::uint64_t content) {
-    if (!enabled) return;
-    std::unique_lock l(lock);
-    if (!glsl_map.try_emplace(glsl_hash, content).second) return;
-    glsl_new.push_back({glsl_hash, content});
-    if (glsl_new.size() >= 4096) PutPairs(kGlslMap, glsl_new);
 }
 
 void ShaderCache::PutPairs(std::uint32_t type, std::vector<Pair>& items) {
@@ -613,7 +599,7 @@ void ShaderCache::Flush(const char* why, bool all_threads) {
     }
     {
         std::unique_lock l(lock);
-        PutPairs(kIndex, index_new), PutPairs(kGlslMap, glsl_new);
+        PutPairs(kIndex, index_new);
     }
     {
         std::scoped_lock l(flush_cb_lock);

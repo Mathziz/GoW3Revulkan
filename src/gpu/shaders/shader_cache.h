@@ -83,10 +83,6 @@ public:
     std::uint64_t Store(std::uint64_t key, std::uint32_t stage, std::uint64_t out_mask, std::span<const std::uint32_t> spirv);
     // `key` has the shader of `content` (already stored): the AOT build found it without translating again.
     void Link(std::uint64_t key, std::uint64_t content);
-    // The AOT build's memory of the translator's text: the hash of the GLSL (and stage) -> the content it compiled to, so the
-    // same text is not compiled by glslang again.
-    std::uint64_t GlslContent(std::uint64_t glsl_hash) const;  // 0: unknown
-    void LinkGlsl(std::uint64_t glsl_hash, std::uint64_t content);
     // Driver binaries (VK_EXT_shader_object): opaque data of one content for the GPU and driver, under a key the caller derives
     // from the content and the GPU/driver.
     bool ContainsBinary(std::uint64_t key) const;
@@ -146,8 +142,8 @@ private:
     mutable std::shared_mutex lock;
     std::unordered_map<std::uint64_t, std::shared_ptr<const CachedShader>> shaders;   // decoded, by content
     std::unordered_map<std::uint64_t, Loc> locs[2];  // records of the file (shaders by content, binaries)
-    std::unordered_map<std::uint64_t, std::uint64_t> index, glsl_map;  // key -> content, GLSL hash -> content
-    std::vector<Pair> index_new, glsl_new;                              // links not written yet (written in batches)
+    std::unordered_map<std::uint64_t, std::uint64_t> index;  // key -> content
+    std::vector<Pair> index_new;                                        // links not written yet (written in batches)
     std::unordered_map<std::uint64_t, std::shared_ptr<const CachedShader>> recent;  // recorded by the JIT, not written yet, by key
     struct WadKeys {
         std::vector<std::uint64_t> shaders, binaries;
