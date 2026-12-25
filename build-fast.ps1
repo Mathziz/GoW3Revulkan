@@ -154,6 +154,7 @@ try {
     Assert-Exit 'Incremental build'
     $output = Join-Path $Root $(if ($IvyBridge) { 'build\ivybridge' } else { 'build' })
     if ($NoUpdater) { $output = Join-Path $output 'no-updater' }
+    if ($NoDeploy -and -not $env:CI) { $output = Join-Path $output 'nodeploy' }
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     Publish-Binaries (Join-Path $BuildDirectory 'bin') $output $Names
     if (-not $NoDeploy -and $GameDirectory) { Publish-Binaries $output $GameDirectory $Names }
