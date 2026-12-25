@@ -27,6 +27,7 @@
 #include "orbis/core/emulator_settings.h"
 #include "input/controller.h"
 #include "input/input_mouse.h"
+#include "main/host.h"
 
 namespace Input {
 /*
@@ -128,6 +129,21 @@ analog_deadzone = rightjoystick, 5, 127
 override_controller_color = false, 0, 0, 255
 )";
 }
+namespace {
+// Written beside and moved into place: a crash never leaves the player's bindings truncated.
+bool SaveBindings(const std::filesystem::path& path, const std::vector<std::string>& lines) {
+    std::string text;
+    for (const auto& line : lines) text += line, text += '\n';
+    auto temporary = path;
+    temporary += "." + std::to_string(Gow3::ProcessId()) + ".tmp";
+    const std::span<const std::byte> parts[]{std::as_bytes(std::span(text))};
+    if (Gow3::WriteFileFlushed(temporary, parts) && Gow3::ReplaceFile(temporary, path)) return true;
+    std::error_code error;
+    std::filesystem::remove(temporary, error);
+    return false;
+}
+} // namespace
+
 // Configs written before the Evade output get it on Shift, unless Shift already does something there. The comment that comes
 // with it marks the file as done, so a binding the player removes stays removed.
 void AddEvadeBinding(const std::filesystem::path& file) {
@@ -233,9 +249,8 @@ std::filesystem::path GetInputConfigFile(const std::string& game_id) {
             }
         }
         if (dropped || !default_bindings_to_add.empty()) {
-            std::ofstream global_out(config_file, std::ios::trunc);
-            for (const auto& line : kept) global_out << line << "\n";
-            for (auto const& b : default_bindings_to_add) global_out << b.first << " = " << b.second << "\n";
+            for (auto const& b : default_bindings_to_add) kept.push_back(fmt::format("{} = {}", b.first, b.second));
+            SaveBindings(config_file, kept);
         }
     }
 
@@ -304,10 +319,7 @@ bool Rewrite(std::string_view output, bool (*kind)(const std::string&), const st
         }
     }
     for (const auto& input : inputs) lines.insert(lines.begin() + at++, fmt::format("{} = {}", output, input));
-    std::ofstream out(path, std::ios::trunc);
-    for (const auto& line : lines) out << line << '\n';
-    if (!out) return false;
-    out.close();
+    if (!SaveBindings(path, lines)) return false;
     SDL_Event reload{};
     reload.type = SDL_EVENT_RELOAD_INPUTS; // the event loop reads the file again
     return SDL_PushEvent(&reload);
