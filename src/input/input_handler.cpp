@@ -913,9 +913,6 @@ void ControllerOutput::FinalizeUpdate(u8 gamepad_index) {
         case HOTKEY_FULLSCREEN:
             PushSDLEvent(SDL_EVENT_TOGGLE_FULLSCREEN);
             break;
-        case HOTKEY_PAUSE:
-            PushSDLEvent(SDL_EVENT_TOGGLE_PAUSE);
-            break;
         case HOTKEY_SIMPLE_FPS:
             PushSDLEvent(SDL_EVENT_TOGGLE_SIMPLE_FPS);
             break;
@@ -927,18 +924,6 @@ void ControllerOutput::FinalizeUpdate(u8 gamepad_index) {
             break;
         case HOTKEY_TOGGLE_MOUSE_TO_TOUCHPAD:
             PushSDLEvent(SDL_EVENT_MOUSE_TO_TOUCHPAD);
-            break;
-        case HOTKEY_RENDERDOC:
-            PushSDLEvent(SDL_EVENT_RDOC_CAPTURE);
-            break;
-        case HOTKEY_SCREENSHOT_WITH_OVERLAYS:
-            PushSDLEvent(SDL_EVENT_SCREENSHOT_WITH_OVERLAYS);
-            break;
-        case HOTKEY_ADD_VIRTUAL_USER:
-            PushSDLEvent(SDL_EVENT_ADD_VIRTUAL_USER);
-            break;
-        case HOTKEY_REMOVE_VIRTUAL_USER:
-            PushSDLEvent(SDL_EVENT_REMOVE_VIRTUAL_USER);
             break;
         case HOTKEY_VOLUME_UP:
             if (new_button_state) {
@@ -954,9 +939,6 @@ void ControllerOutput::FinalizeUpdate(u8 gamepad_index) {
             break;
         case HOTKEY_QUIT:
             PushSDLEvent(SDL_EVENT_QUIT_DIALOG);
-            break;
-        case HOTKEY_TOGGLE_FRIENDS:
-            PushSDLEvent(SDL_EVENT_TOGGLE_FRIENDS);
             break;
         case KEY_TOGGLE:
         case DODGE_BUTTON: // read by ApplyDodge before the axes are sent
