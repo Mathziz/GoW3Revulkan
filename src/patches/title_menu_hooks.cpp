@@ -3,8 +3,6 @@
 #include "patches/hooks_internal.h"
 #include "main/config.h"
 #include "main/host.h"
-#include "orbis/common/util.h"
-#include "orbis/core/file_sys/fs.h"
 #include "orbis/internals/save_data/dialog/savedatadialog.h"
 #include "patches/extras.h"
 #include "present/splash.h"
@@ -18,7 +16,6 @@
 #include <cstring>
 #include <format>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
