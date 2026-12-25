@@ -10,7 +10,7 @@ struct Config;
 
 // The options the menus change, apart from how each menu draws them.
 namespace Gow3::Settings {
-// The pages the pause options' Display, Graphics and Extras rows open, drawn with the game's own list (src/patches/hooks.cpp).
+// The pages the pause options' Display, Graphics and Extras rows open, drawn with the game's own list (src/patches/title_menu_hooks.cpp).
 // Display and Graphics list their options; Extras has the category in row 0 and its options below. Only the game's script
 // thread calls these.
 namespace Page {

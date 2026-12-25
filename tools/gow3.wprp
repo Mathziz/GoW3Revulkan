@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- GOW3 frame markers (src/patches/hooks.cpp RunFrame), started beside WPR's CPU profile by tools\wpr-capture.ps1. -->
+<!-- GOW3 frame markers (src/patches/frame_hooks.cpp RunFrame), started beside WPR's CPU profile by tools\wpr-capture.ps1. -->
 <WindowsPerformanceRecorder Version="1.0" Author="GOW3" Comments="Frame loop start events for etlprof">
   <Profiles>
     <EventCollector Id="GOW3Collector" Name="GOW3 Frames">
