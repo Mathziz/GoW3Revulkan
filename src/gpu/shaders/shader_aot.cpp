@@ -1551,10 +1551,7 @@ void Renderer::Impl::AotBuild() {
             const bool neg_one = !caps.depth_clip_negative_one_to_one && (st.flags & FixedPipelineState::kNegOne);
             const bool depth_clamp = !caps.depth_clamp_enable && (st.flags & FixedPipelineState::kDepthClamp);
             const bool has_gs = (st.flags & FixedPipelineState::kHasGs) != 0;
-            struct PreKey {
-                u64 vs, gs;
-                u32 flags, pad;
-            } pk{vs_content, has_gs ? gs_mask : 0ull, u32(neg_one) | u32(depth_clamp) << 1 | u32(has_gs) << 2, 0};
+            const GplPreKey pk = MakeGplPreKey(vs_content, gs_mask, neg_one, depth_clamp, has_gs);
             const u64 h = PieceHash::Stable64(&pk, sizeof(pk));
             {
                 std::scoped_lock l(aot_lock);
@@ -1572,10 +1569,7 @@ void Renderer::Impl::AotBuild() {
             if (!(st.flags & FixedPipelineState::kHasPs) || !ps_mod) return VK_NULL_HANDLE;
             const u32 samples = caps.rasterization_samples ? 1u : std::max<u32>(1, st.samples);
             const bool a2c = !caps.alpha_to_coverage_enable && (st.flags & FixedPipelineState::kAlphaToCoverage) != 0;
-            struct FragKey {
-                u64 ps;
-                u32 samples, a2c;
-            } fk{ps_content, samples, a2c ? 1u : 0u};
+            const GplFragKey fk{ps_content, samples, a2c ? 1u : 0u};
             const u64 h = PieceHash::Stable64(&fk, sizeof(fk));
             {
                 std::scoped_lock l(aot_lock);
@@ -1590,30 +1584,7 @@ void Renderer::Impl::AotBuild() {
         };
 
         auto aot_gpl_foi = [&](const FixedPipelineState& st, bool square_pass) -> VkPipeline {
-            struct FoiKey {
-                VkFormat color_formats[8];
-                VkFormat depth_format;
-                VkFormat stencil_format;
-                u8 color_count;
-                u8 samples;
-                u8 a2c;
-                u8 square_pass;
-                u8 square_color_mask;
-                u8 square_alpha_mask;
-                u8 pad[2];
-                FixedAttachmentBlend blend[8];
-            } fk{};
-            static_assert(sizeof(FoiKey) == 112);
-            std::copy_n(st.color_formats, 8, fk.color_formats);
-            fk.depth_format = st.depth_format;
-            fk.stencil_format = st.stencil_format;
-            fk.color_count = st.color_count;
-            fk.samples = caps.rasterization_samples ? 1 : std::max<u8>(1, st.samples);
-            fk.a2c = (!caps.alpha_to_coverage_enable && (st.flags & FixedPipelineState::kAlphaToCoverage)) ? 1 : 0;
-            fk.square_pass = square_pass ? 1 : 0;
-            fk.square_color_mask = square_pass ? st.square_color_mask : 0;
-            fk.square_alpha_mask = square_pass ? st.square_alpha_mask : 0;
-            std::copy_n(st.blend, 8, fk.blend);
+            const GplFoiKey fk = MakeGplFoiKey(caps, st, square_pass);
             const u64 h = PieceHash::Stable64(&fk, sizeof(fk));
             {
                 std::scoped_lock l(aot_lock);

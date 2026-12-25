@@ -122,6 +122,41 @@ template <class V> struct Flat {
     void clear() { std::fill(keys.begin(), keys.end(), kFree), used = 0; }
 };
 
+// Keys of the GPL library caches. The runtime and the AOT's temporary maps both hash these bytes, so each is built here.
+struct GplPreKey { u64 vs, gs; u32 flags, pad; };
+inline GplPreKey MakeGplPreKey(u64 vs, u64 gs, bool neg_one, bool depth_clamp, bool has_gs) {
+    return {vs, has_gs ? gs : 0ull, u32(neg_one) | u32(depth_clamp) << 1 | u32(has_gs) << 2, 0};
+}
+struct GplFragKey { u64 ps; u32 samples, a2c; };
+struct GplFoiKey {
+    VkFormat color_formats[8];
+    VkFormat depth_format;
+    VkFormat stencil_format;
+    u8 color_count;
+    u8 samples;
+    u8 a2c;
+    u8 square_pass;
+    u8 square_color_mask;
+    u8 square_alpha_mask;
+    u8 pad[2];
+    FixedAttachmentBlend blend[8];
+};
+static_assert(sizeof(GplFoiKey) == 112);
+inline GplFoiKey MakeGplFoiKey(const DynamicCaps& caps, const FixedPipelineState& state, bool square_pass) {
+    GplFoiKey fk{};
+    std::copy_n(state.color_formats, 8, fk.color_formats);
+    fk.depth_format = state.depth_format;
+    fk.stencil_format = state.stencil_format;
+    fk.color_count = state.color_count;
+    fk.samples = caps.rasterization_samples ? 1 : std::max<u8>(1, state.samples);
+    fk.a2c = (!caps.alpha_to_coverage_enable && (state.flags & FixedPipelineState::kAlphaToCoverage)) ? 1 : 0;
+    fk.square_pass = square_pass ? 1 : 0;
+    fk.square_color_mask = square_pass ? state.square_color_mask : 0;
+    fk.square_alpha_mask = square_pass ? state.square_alpha_mask : 0;
+    std::copy_n(state.blend, 8, fk.blend);
+    return fk;
+}
+
 struct Renderer::Impl {
     using Pos = std::pair<size_t, size_t>;  // segment, dword in PM4 chain
 
