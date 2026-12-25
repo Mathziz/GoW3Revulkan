@@ -41,6 +41,10 @@ constexpr const char* mechanism_values[]{"JIT", "AOT"};
 constexpr const char* compilation_values[]{"Sync", "Async"};
 static_assert(std::size(resolution_values) == Resolutions.size() && std::size(fps_values) == FrameRates.size());
 static_assert(std::size(msaa_values) == MsaaLevels.size() && std::size(filtering_values) == AnisotropyLevels.size());
+static_assert(std::size(display_values) == size_t(DisplayMode::Fullscreen) + 1 && std::size(vsync_values) == size_t(VSync::Off) + 1);
+static_assert(std::size(post_values) == size_t(AntiAliasing::Gow3x4) + 1 && std::size(shadow_values) == size_t(ShadowQuality::High) + 1);
+static_assert(std::size(scaler_values) == size_t(ScalingFilter::Fsr1) + 1 && std::size(compilation_values) == size_t(ShaderRecompilation::Async) + 1);
+static_assert(std::size(mechanism_values) == size_t(ShaderMechanism::Aot) + 1 && std::size(icon_values) == size_t(ButtonIcons::Keyboard) + 1);
 
 struct SettingInfo { const char* name; std::span<const char* const> values; };
 constexpr SettingInfo settings[]{

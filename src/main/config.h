@@ -10,6 +10,7 @@ namespace Gow3 {
 enum class DisplayMode { Windowed, Borderless, Fullscreen };
 enum class VSync { Fifo, Mailbox, Off }; // swapchain present mode
 enum class AntiAliasing { None, Fxaa, Cmaa2, Gow3, Gow3x2, Gow3x4 };
+constexpr bool IsGow3Aa(AntiAliasing aa) { return aa == AntiAliasing::Gow3 || aa == AntiAliasing::Gow3x2 || aa == AntiAliasing::Gow3x4; }
 // High: the game's 2048 shadow maps; Medium and Low: 1536 and 1024 (memory_patcher.cpp); Off: none drawn (the renderer).
 enum class ShadowQuality { Off, Low, Medium, High };
 enum class ScalingFilter { Bilinear, Fsr1 };

@@ -787,7 +787,7 @@ void main() {
         Check(vkCreatePipelineLayout(device, &layout, nullptr, &fxaa_layout), "Create FXAA pipeline layout");
         fxaa_pipeline = CreateCompute(fxaa_spv, fxaa_layout);
     }
-    if (config.anti_aliasing == AntiAliasing::Gow3 || config.anti_aliasing == AntiAliasing::Gow3x2 || config.anti_aliasing == AntiAliasing::Gow3x4) {
+    if (IsGow3Aa(config.anti_aliasing)) {
         const VkDescriptorSetLayoutBinding bindings[3]{
             {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
             {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},

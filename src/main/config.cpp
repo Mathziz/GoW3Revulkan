@@ -31,6 +31,10 @@ constexpr std::array<std::string_view, 2> ScalingFilters{"bilinear", "fsr1"};
 constexpr std::array<std::string_view, 2> ShaderModes{"sync", "async"};
 constexpr std::array<std::string_view, 2> ShaderMechanisms{"jit", "aot"};
 constexpr std::array<std::string_view, 3> ButtonIconStyles{"auto", "playstation", "keyboard"};
+static_assert(DisplayModes.size() == size_t(DisplayMode::Fullscreen) + 1 && VSyncModes.size() == size_t(VSync::Off) + 1);
+static_assert(AntiAliasingModes.size() == size_t(AntiAliasing::Gow3x4) + 1 && ShadowQualities.size() == size_t(ShadowQuality::High) + 1);
+static_assert(ScalingFilters.size() == size_t(ScalingFilter::Fsr1) + 1 && ShaderModes.size() == size_t(ShaderRecompilation::Async) + 1);
+static_assert(ShaderMechanisms.size() == size_t(ShaderMechanism::Aot) + 1 && ButtonIconStyles.size() == size_t(ButtonIcons::Keyboard) + 1);
 
 template <typename Enum, size_t N>
 bool Choice(std::string_view value, Enum& out, const std::array<std::string_view, N>& choices) {

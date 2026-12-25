@@ -187,15 +187,16 @@ int Gow3Run(const Gow3PathChar* executable_directory, const Gow3PathChar* game_d
             if (found == ConfigFile::Absent) ApplyFirstBoot(config, config_path);
         }
         Extras::LoadFromConfig(config);
-        GpuThread::Configure(config.anisotropy, config.shadows != ShadowQuality::Off,
-                             config.anti_aliasing == AntiAliasing::Gow3 || config.anti_aliasing == AntiAliasing::Gow3x2 ||
-                                 config.anti_aliasing == AntiAliasing::Gow3x4);
+        GpuThread::Configure(config.anisotropy, config.shadows != ShadowQuality::Off, IsGow3Aa(config.anti_aliasing));
+        static constexpr std::array aa_names{"off", "FXAA", "CMAA2", "GoW3 AA", "GoW3 AA x2", "GoW3 AA x4"};
+        static constexpr std::array shadow_names{"off", "low", "medium", "high"};
+        static_assert(aa_names.size() == size_t(AntiAliasing::Gow3x4) + 1 && shadow_names.size() == size_t(ShadowQuality::High) + 1);
         if (DebugEnabled()) Log(std::format("Configuration: {} at {:.2f} fps, skip intro {}, skip videos {}, mode {}; MSAA {}x, post effects {}, "
                         "texture filtering {}x, shadows {}, scaler {}",
                         Resolutions[config.resolution].name, GameFrameRate(config.fps), config.skip_intro, config.skip_videos,
                         static_cast<int>(config.display_mode), config.msaa,
-                        std::array{"off", "FXAA", "CMAA2", "GoW3 AA", "GoW3 AA x2", "GoW3 AA x4"}[size_t(config.anti_aliasing)],
-                        config.anisotropy, std::array{"off", "low", "medium", "high"}[size_t(config.shadows)],
+                        aa_names[size_t(config.anti_aliasing)],
+                        config.anisotropy, shadow_names[size_t(config.shadows)],
                         config.scaling_filter == ScalingFilter::Fsr1 ? "FSR 1" : "bilinear"));
         EmulatorSettings.SetExtraDmemInMBytes(Resolutions[config.resolution].dmem_mb); // Video Arena enlarged by the patches (1:1 over base)
         if (DebugEnabled()) Log(std::format("Video Arena 1:1 DMEM alignment: extra {} MiB allocated (Base 1280 MiB -> Total Arena {} MiB)",
