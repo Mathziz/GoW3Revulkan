@@ -616,7 +616,13 @@ void RunEventLoop(const std::filesystem::path& log_path, const std::filesystem::
     if (S4::enabled) S4::Stop();
     RenderProbe::Write();
     GpuThread::WriteFrames();
-    DumpArchive::Flush();
+    const bool archived = DumpArchive::Flush();
+    if (const std::filesystem::path archive = DumpArchive::Path(); !archived)
+        Log("Session archive: logs/" + archive.filename().string() + " could not be written");
+    else if (std::error_code ec; std::filesystem::exists(archive, ec))
+        Log("Session archive: written to logs/" + archive.filename().string());
+    else if (std::filesystem::path first = archive; std::filesystem::exists(first.replace_extension(".part1.zip"), ec))
+        Log("Session archive: written to logs/" + first.filename().string() + " and the parts after it");
     Gpu::ShaderCache::Instance().Finish();  // device destructors do not run: the cache's dictionary and the recipes' report end here
     Gpu::Recipes::Instance().Report();
     try { FlushLog(log_path); } catch (...) {}
