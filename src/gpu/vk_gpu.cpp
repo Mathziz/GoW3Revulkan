@@ -245,7 +245,7 @@ bool Renderer::Impl::Setup(std::string& error) {
     if (copy_pool) cai.commandPool = copy_pool;
     for (VkCommandBuffer* c : {&xfer_cmd, &flight.xfer_cmd, &send_cmd, &flight.send_cmd, &rb_cmd, &flight.rb_cmd})
         if (!made(vkAllocateCommandBuffers(dev, &cai, c), "command buffer allocation", c)) return false;
-    for (VkFence* f : {&fence, &flight.fence})
+    for (VkFence* f : {&fence, &flight.fence, &bind_fence})
         if (!made(vkCreateFence(dev, &fci, nullptr, f), "fence", f)) return false;
     const VkSemaphoreCreateInfo semi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (VkSemaphore* s : {&copied, &flight.copied, &rendered, &flight.rendered, &bound_sem, &flight.bound_sem})
@@ -400,6 +400,7 @@ Renderer::~Renderer() {
         vkDestroyFence(d->dev, d->fence, nullptr), vkDestroySemaphore(d->dev, d->copied, nullptr), vkDestroySemaphore(d->dev, d->rendered, nullptr),
             vkDestroySemaphore(d->dev, d->bound_sem, nullptr);
     }
+    vkDestroyFence(d->dev, d->bind_fence, nullptr);
     if (d->copy_pool) vkDestroyCommandPool(d->dev, d->copy_pool, nullptr);
     for (auto* b : {&d->probe_buf, &d->vertex_probe, &d->index_probe}) d->FreeBuffer(*b);
     if (d->index_probe_vs && d->DestroyShader) d->DestroyShader(d->dev, d->index_probe_vs, nullptr);
@@ -2121,6 +2122,24 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait_count, waits, wait_stages, 2, both, rb_async ? 1u : 0u, &r.rendered};
     VkResult submitted = VK_SUCCESS;
     bool signaled = true;  // the frame's fence will be signaled (else Retire must not wait for it)
+    VkResult bound = VK_SUCCESS;
+    const char* bind_step = "binding guest memory pages";  // the step that failed, for QueueError
+    if (has_binds && r.bind_busy) {
+        // Two binds of one page need a wait between them (vkQueueBindSparse): a page Reclaim lets go in one frame may get memory again
+        // in the next. The wait is short, the last frame's commands come after that bind. If it takes a second, Retire waits for those
+        // first: it gives memory back and saves the log. If it fails, this frame's bind has failed.
+        constexpr u64 kBindWait = 1'000'000'000;  // ns
+        const auto wait = [&](u64 ns) {
+            frame_phase.store("waiting for the last binding of guest memory pages", std::memory_order_relaxed);
+            temp_call = "bind fence", bound = vkWaitForFences(r.dev, 1, &r.bind_fence, VK_TRUE, ns), temp_call = nullptr;  // TEMP fault
+        };
+        wait(kBindWait);
+        if (bound == VK_TIMEOUT) r.Retire(), wait(~0ull);
+        r.TempLost("bind fence", bound);
+        if (bound == VK_SUCCESS) bound = vkResetFences(r.dev, 1, &r.bind_fence);
+        if (bound != VK_SUCCESS) bind_step = "waiting for the last binding of guest memory pages";
+        r.bind_busy = bound != VK_SUCCESS;
+    }
     {
         std::scoped_lock lock(*r.queue_lock);
         if (has_binds) {
@@ -2144,9 +2163,8 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             bsi.bufferBindCount = 1, bsi.pBufferBinds = &bi;
             bsi.signalSemaphoreCount = 1, bsi.pSignalSemaphores = &r.bound_sem;
             frame_phase.store("binding guest memory pages", std::memory_order_relaxed);
-            VkResult bound = VK_SUCCESS;
-            Impl::Stalled(r.stall_binds, r.stall_bind_ns, [&] {
-                temp_call = "bind sparse", bound = vkQueueBindSparse(r.queue, 1, &bsi, VK_NULL_HANDLE), temp_call = nullptr;  // TEMP fault
+            if (bound == VK_SUCCESS) Impl::Stalled(r.stall_binds, r.stall_bind_ns, [&] {
+                temp_call = "bind sparse", bound = vkQueueBindSparse(r.queue, 1, &bsi, r.bind_fence), temp_call = nullptr;  // TEMP fault
             });
             r.TempLost("bind sparse", bound);
             if (bound != VK_SUCCESS) {
@@ -2154,13 +2172,13 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
                 // already counts them: a slot Reclaim freed must not be handed out while its old page may still hold it). This
                 // frame's copies to the newly bound pages reached the backstop or nothing: their bytes are offered again, and
                 // the backstop is zeroed next frame.
-                r.QueueError("binding guest memory pages", bound);
+                r.QueueError(bind_step, bound);
                 if (bound == VK_ERROR_DEVICE_LOST) return;
                 si.waitSemaphoreCount = --wait_count, r.backstop_dirty = r.binds_failed = true;
                 for (const VkSparseMemoryBind& b : r.pending_binds)
                     if (b.memory != r.backstop) r.Unstage(b.resourceOffset, b.resourceOffset + b.size);
             } else {
-                r.pending_binds.clear(), r.unbinds.clear(), r.binds_failed = false;
+                r.pending_binds.clear(), r.unbinds.clear(), r.binds_failed = false, r.bind_busy = true;
             }
         }
         frame_phase.store("submitting the frame", std::memory_order_relaxed);

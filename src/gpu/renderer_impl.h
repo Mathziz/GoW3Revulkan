@@ -443,6 +443,8 @@ struct Renderer::Impl {
     std::vector<VkSparseMemoryBind> pending_binds;
     std::vector<VkSparseMemoryBind> bind_batch;  // pending_binds with neighbours merged, for vkQueueBindSparse (GPU thread)
     bool binds_failed = false;  // the last frame's vkQueueBindSparse failed: pending_binds go again, Reclaim waits (GPU thread)
+    VkFence bind_fence = VK_NULL_HANDLE;  // every frame's vkQueueBindSparse signals it, and the next one waits for it (Submit)
+    bool bind_busy = false;  // one has gone to the queue since the last wait (GPU thread)
     // Staged bytes whose mirror pages got no memory (the VRAM full): not copied, kept here until RestageLost offers them
     // again (GuestMemory::Restage), next frame and then with a delay doubling up to 32 frames while memory stays short.
     using Span = std::pair<u64, u64>;
