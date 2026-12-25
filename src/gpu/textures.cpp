@@ -148,43 +148,6 @@ PipeConfig GetPipeConfig(TileMode tile_mode) {
     }
 }
 
-PipeConfig GetAltPipeConfig(TileMode tile_mode) {
-    switch (tile_mode) {
-    case TileMode::Depth2DThin64:
-    case TileMode::Depth2DThin128:
-    case TileMode::Depth2DThin256:
-    case TileMode::Depth2DThin512:
-    case TileMode::Depth2DThin1K:
-    case TileMode::Depth1DThin:
-    case TileMode::Depth2DThinPrt256:
-    case TileMode::Depth2DThinPrt1K:
-    case TileMode::DisplayLinearAligned:
-    case TileMode::Display1DThin:
-    case TileMode::Display2DThin:
-    case TileMode::DisplayThinPrt:
-    case TileMode::Display2DThinPrt:
-    case TileMode::Thin1DThin:
-    case TileMode::Thin2DThin:
-    case TileMode::Thin3DThin:
-    case TileMode::ThinThinPrt:
-    case TileMode::Thin2DThinPrt:
-    case TileMode::Thin3DThinPrt:
-    case TileMode::Thick1DThick:
-    case TileMode::Thick2DThick:
-    case TileMode::Thick3DThick:
-    case TileMode::ThickThickPrt:
-    case TileMode::Thick2DThickPrt:
-    case TileMode::Thick3DThickPrt:
-    case TileMode::Thick2DXThick:
-    case TileMode::Thick3DXThick:
-        return PipeConfig::P16_32x32_8x16;
-    case TileMode::DisplayLinearGeneral:
-        return PipeConfig::P2;
-    default:
-        UNREACHABLE_MSG("Unknown tile mode = {}", u32(tile_mode));
-    }
-}
-
 u32 GetSampleSplit(TileMode tile_mode) {
     switch (tile_mode) {
     case TileMode::Depth2DThin64:
@@ -366,84 +329,6 @@ u32 GetMacrotileAspect(MacroTileMode mode) {
     }
 }
 
-u32 GetAltBankHeight(MacroTileMode mode) {
-    switch (mode) {
-    case MacroTileMode::Mode_1x1_8:
-    case MacroTileMode::Mode_1x1_4:
-    case MacroTileMode::Mode_1x1_2:
-    case MacroTileMode::Mode_1x1_2_Dup:
-    case MacroTileMode::Mode_1x1_16_Dup2:
-    case MacroTileMode::Mode_1x1_8_Dup:
-    case MacroTileMode::Mode_1x1_4_Dup:
-    case MacroTileMode::Mode_1x1_2_Dup2:
-    case MacroTileMode::Mode_1x1_2_Dup3:
-        return 1;
-    case MacroTileMode::Mode_1x1_16:
-    case MacroTileMode::Mode_1x1_16_Dup:
-    case MacroTileMode::Mode_1x2_16_Dup:
-        return 2;
-    case MacroTileMode::Mode_1x4_16:
-    case MacroTileMode::Mode_1x2_16:
-    case MacroTileMode::Mode_1x8_16:
-    case MacroTileMode::Mode_1x4_16_Dup:
-        return 4;
-    default:
-        UNREACHABLE_MSG("Unknown macro tile mode = {}", u32(mode));
-    }
-}
-
-u32 GetAltNumBanks(MacroTileMode mode) {
-    switch (mode) {
-    case MacroTileMode::Mode_1x1_2_Dup:
-    case MacroTileMode::Mode_1x1_2_Dup2:
-    case MacroTileMode::Mode_1x1_2_Dup3:
-        return 2;
-    case MacroTileMode::Mode_1x1_2:
-    case MacroTileMode::Mode_1x1_8_Dup:
-    case MacroTileMode::Mode_1x1_4_Dup:
-        return 4;
-    case MacroTileMode::Mode_1x4_16:
-    case MacroTileMode::Mode_1x2_16:
-    case MacroTileMode::Mode_1x1_16:
-    case MacroTileMode::Mode_1x1_16_Dup:
-    case MacroTileMode::Mode_1x1_8:
-    case MacroTileMode::Mode_1x1_4:
-    case MacroTileMode::Mode_1x4_16_Dup:
-    case MacroTileMode::Mode_1x2_16_Dup:
-    case MacroTileMode::Mode_1x1_16_Dup2:
-        return 8;
-    case MacroTileMode::Mode_1x8_16:
-        return 16;
-    default:
-        UNREACHABLE_MSG("Unknown macro tile mode = {}", u32(mode));
-    }
-}
-
-u32 GetAltMacrotileAspect(MacroTileMode mode) {
-    switch (mode) {
-    case MacroTileMode::Mode_1x1_16:
-    case MacroTileMode::Mode_1x1_16_Dup:
-    case MacroTileMode::Mode_1x1_8:
-    case MacroTileMode::Mode_1x1_4:
-    case MacroTileMode::Mode_1x1_2:
-    case MacroTileMode::Mode_1x1_2_Dup:
-    case MacroTileMode::Mode_1x2_16_Dup:
-    case MacroTileMode::Mode_1x1_16_Dup2:
-    case MacroTileMode::Mode_1x1_8_Dup:
-    case MacroTileMode::Mode_1x1_4_Dup:
-    case MacroTileMode::Mode_1x1_2_Dup2:
-    case MacroTileMode::Mode_1x1_2_Dup3:
-        return 1;
-    case MacroTileMode::Mode_1x4_16:
-    case MacroTileMode::Mode_1x2_16:
-    case MacroTileMode::Mode_1x8_16:
-    case MacroTileMode::Mode_1x4_16_Dup:
-        return 2;
-    default:
-        UNREACHABLE_MSG("Unknown macro tile mode = {}", u32(mode));
-    }
-}
-
 bool IsMacroTiled(ArrayMode array_mode) {
     switch (array_mode) {
     case ArrayMode::ArrayLinearGeneral:
@@ -517,20 +402,6 @@ u32 GetMicroTileThickness(ArrayMode array_mode) {
         return 8;
     default:
         UNREACHABLE_MSG("Unknown array mode = {}", u32(array_mode));
-    }
-}
-
-u32 GetPipeCount(PipeConfig pipe_cfg) {
-    switch (pipe_cfg) {
-    case PipeConfig::P2:
-        return 2;
-    case PipeConfig::P8_32x32_8x16:
-    case PipeConfig::P8_32x32_16x16:
-        return 8;
-    case PipeConfig::P16_32x32_8x16:
-        return 16;
-    default:
-        UNREACHABLE_MSG("Unknown pipe config = {}", u32(pipe_cfg));
     }
 }
 
@@ -809,57 +680,6 @@ u32 NumBitsPerBlock(DataFormat format) {
     const u32 index = static_cast<u32>(format);
     ASSERT_MSG(index < BITS_PER_BLOCK.size(), "Invalid data format = {}", format);
     return BITS_PER_BLOCK[index];
-}
-
-static constexpr std::array BITS_PER_ELEMENT = {
-    0,   //  0 FormatInvalid
-    8,   //  1 Format8
-    16,  //  2 Format16
-    16,  //  3 Format8_8
-    32,  //  4 Format32
-    32,  //  5 Format16_16
-    32,  //  6 Format10_11_11
-    32,  //  7 Format11_11_10
-    32,  //  8 Format10_10_10_2
-    32,  //  9 Format2_10_10_10
-    32,  // 10 Format8_8_8_8
-    64,  // 11 Format32_32
-    64,  // 12 Format16_16_16_16
-    96,  // 13 Format32_32_32
-    128, // 14 Format32_32_32_32
-    -1,  // 15
-    16,  // 16 Format5_6_5
-    16,  // 17 Format1_5_5_5
-    16,  // 18 Format5_5_5_1
-    16,  // 19 Format4_4_4_4
-    32,  // 20 Format8_24
-    32,  // 21 Format24_8
-    64,  // 22 FormatX24_8_32
-    -1,  // 23
-    -1,  // 24
-    -1,  // 25
-    -1,  // 26
-    -1,  // 27
-    -1,  // 28
-    -1,  // 29
-    -1,  // 30
-    -1,  // 31
-    16,  // 32 FormatGB_GR
-    16,  // 33 FormatBG_RG
-    32,  // 34 Format5_9_9_9
-    4,   // 35 FormatBc1
-    8,   // 36 FormatBc2
-    8,   // 37 FormatBc3
-    4,   // 38 FormatBc4
-    8,   // 39 FormatBc5
-    8,   // 40 FormatBc6
-    8,   // 41 FormatBc7
-};
-
-u32 NumBitsPerElement(DataFormat format) {
-    const u32 index = static_cast<u32>(format);
-    ASSERT_MSG(index < BITS_PER_ELEMENT.size(), "Invalid data format = {}", format);
-    return BITS_PER_ELEMENT[index];
 }
 
 } // namespace AmdGpu

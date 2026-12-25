@@ -310,7 +310,6 @@ u32 NumComponents(DataFormat format);
 // shader component Map(i), so the image holds the guest memory order.
 CompMapping MrtSwizzle(u32 comp_swap, DataFormat format);
 u32 NumBitsPerBlock(DataFormat format);
-u32 NumBitsPerElement(DataFormat format);
 
 } // namespace AmdGpu
 
@@ -595,7 +594,6 @@ constexpr std::array macro_tile_extents_alt{
 // clang-format on
 
 constexpr std::pair micro_tile_extent{8u, 8u};
-constexpr auto hw_pipe_interleave = 256u;
 
 constexpr std::pair<u32, u32> GetMacroTileExtents(AmdGpu::TileMode tile_mode, u32 bpp,
                                                   u32 num_samples, bool alt) {
@@ -662,8 +660,6 @@ constexpr std::tuple<u32, u32, std::size_t> ImageSizeMacroTiled(u32 pitch, u32 h
 namespace AmdGpu {
 
 struct Image;
-
-static constexpr std::size_t NUM_TILE_MODES = 32;
 
 enum class PipeConfig : u32 {
     P2 = 0,
@@ -768,8 +764,6 @@ MicroTileMode GetMicroTileMode(TileMode tile_mode);
 
 PipeConfig GetPipeConfig(TileMode tile_mode);
 
-PipeConfig GetAltPipeConfig(TileMode tile_mode);
-
 u32 GetSampleSplit(TileMode tile_mode);
 
 u32 GetTileSplitHw(TileMode tile_mode);
@@ -782,19 +776,11 @@ u32 GetNumBanks(MacroTileMode mode);
 
 u32 GetMacrotileAspect(MacroTileMode mode);
 
-u32 GetAltBankHeight(MacroTileMode mode);
-
-u32 GetAltNumBanks(MacroTileMode mode);
-
-u32 GetAltMacrotileAspect(MacroTileMode mode);
-
 bool IsMacroTiled(ArrayMode array_mode);
 
 bool IsPrt(ArrayMode array_mode);
 
 u32 GetMicroTileThickness(ArrayMode array_mode);
-
-u32 GetPipeCount(PipeConfig pipe_cfg);
 
 u32 CalculateTileSplit(TileMode tile_mode, ArrayMode array_mode, MicroTileMode micro_tile_mode,
                        u32 bpp);
