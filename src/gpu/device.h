@@ -111,6 +111,7 @@ struct Device {
 };
 // Creates the instance, the window surface and the renderer's Vulkan 1.3 device (Gpu::CreateDevice) with the swapchain.
 void Initialize(SDL_Window* window);
+void ReportValidation();  // the validation messages counted but not logged, per message ID; any thread, with or without an instance
 const Device& Get();
 std::mutex& QueueMutex();  // every use of the shared queue (renderer and presentation threads)
 std::mutex& CopyQueueMutex();  // every use of the renderer's copy queues; vkDeviceWaitIdle needs both

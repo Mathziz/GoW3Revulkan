@@ -220,6 +220,7 @@ public:
     // A device lost the renderer's own queue calls did not report (the presenter's -4, through GpuThread::DeviceLost), from any
     // thread not holding the shared queue's lock: a debug run's fault report, unless the renderer logged one already.
     void ReportDeviceLost(const char* where);
+    void ReportQueueErrors();  // the failures of a queue operation after its first, the only one logged; any thread
 
 private:
     struct Impl;

@@ -372,6 +372,7 @@ Renderer::~Renderer() {
     if (d->caps.path != ShaderPath::Objects) d->SavePipelineCache();
     ShaderCache::Instance().Finish();
     Recipes::Instance().Report();
+    ReportQueueErrors();
     for (auto& [k, f] : d->compiling_pipelines) (void)f.get();
     d->compiling_pipelines.clear();
     for (auto& [k, f] : d->compiling) {
@@ -1529,6 +1530,16 @@ void Renderer::Impl::QueueError(const char* where, VkResult res) {
         n = ++errors[{where, res}];
     }
     if (n == 1) Gow3::Log(std::format("Renderer: {} failed ({}) at frame {}; video memory {}", where, (int)res, frame, BudgetText()));
+}
+
+void Renderer::ReportQueueErrors() {
+    std::map<std::pair<std::string_view, VkResult>, u64> errors;
+    {
+        std::scoped_lock l(d->errors_lock);
+        errors = d->errors;
+    }
+    for (const auto& [key, n] : errors)
+        if (n > 1) Gow3::Log(std::format("Renderer: {} failed ({}) {} more times", key.first, (int)key.second, n - 1));
 }
 
 std::pair<u32, bool> Renderer::Impl::FreeIdleMemory() {

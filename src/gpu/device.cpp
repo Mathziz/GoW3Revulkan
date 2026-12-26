@@ -26,6 +26,7 @@ namespace Gow3::Vulkan {
 namespace {
 Device context;
 std::mutex queue_mutex, copy_queue_mutex;
+constexpr u64 kValidationLogged = 4;  // of each message ID
 struct ValidationCounts {
     std::mutex lock;
     std::unordered_map<s32, u64> seen;  // by message ID
@@ -49,6 +50,16 @@ void Check(VkResult result, const char* what) {
 const Device& Get() { return context; }
 std::mutex& QueueMutex() { return queue_mutex; }
 std::mutex& CopyQueueMutex() { return copy_queue_mutex; }
+
+void ReportValidation() {
+    std::unordered_map<s32, u64> seen;
+    {
+        std::scoped_lock guard(validation.lock);
+        seen = validation.seen;
+    }
+    for (const auto& [id, n] : seen)
+        if (n > kValidationLogged) Log(std::format("VK message {:#x}: {} more not logged", u32(id), n - kValidationLogged));
+}
 
 void Initialize(SDL_Window* window) {
     u32 extension_count{};
@@ -112,7 +123,7 @@ void Initialize(SDL_Window* window) {
                     std::scoped_lock guard(counts.lock);
                     n = ++counts.seen[data->messageIdNumber];
                 }
-                if (n <= 4)
+                if (n <= kValidationLogged)
                     Log(std::format("VK {} #{} {}", severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "ERROR" : "WARN", n,
                                     data->pMessage ? data->pMessage : ""));
                 return VK_FALSE;

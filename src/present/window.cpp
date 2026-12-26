@@ -625,6 +625,8 @@ void RunEventLoop(const std::filesystem::path& log_path, const std::filesystem::
         Log("Session archive: written to logs/" + first.filename().string() + " and the parts after it");
     Gpu::ShaderCache::Instance().Finish();  // device destructors do not run: the cache's dictionary and the recipes' report end here
     Gpu::Recipes::Instance().Report();
+    Vulkan::ReportValidation();
+    GpuThread::ReportQueueErrors();
     try { FlushLog(log_path); } catch (...) {}
     EndLaunch();
 #ifndef _WIN32

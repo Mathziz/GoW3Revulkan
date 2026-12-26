@@ -610,6 +610,10 @@ void SubmitFailed(const std::string& cause) {
     if (!device_lost.test_and_set(std::memory_order_acq_rel)) CloseSession(cause);
 }
 
+void ReportQueueErrors() {
+    if (auto* r = live.load(std::memory_order_acquire)) r->ReportQueueErrors();
+}
+
 // ---- Display ----
 bool DisplaySurface(u64 address, Gpu::Surface& out) {
     auto* r = live.load(std::memory_order_acquire);

@@ -32,6 +32,7 @@ void SetSpareArenas(u64 half, u64 small);
 void DeviceLost(const char* where);
 // The same end for a frame no queue would take (out of memory past the renderer's retries): `cause` goes to the log.
 void SubmitFailed(const std::string& cause);
+void ReportQueueErrors();  // Renderer::ReportQueueErrors, when there is a renderer; any thread
 
 // ---- Display ----
 // The image the renderer drew at a display buffer's guest address; callable from any thread.
