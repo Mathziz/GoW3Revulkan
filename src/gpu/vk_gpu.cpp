@@ -2,6 +2,9 @@
 #include "gpu/vk_gpu.h"
 #include "gpu/device.h"
 #include "gpu/textures.h"
+#ifndef GOW3_OFFLINE
+#include "gpu/gpu_thread.h"
+#endif
 #include "gpu/renderer_impl.h"
 #include "gpu/shaders/shader_aot.h"
 #include "gpu/shaders/shader_recipes.h"
@@ -1565,10 +1568,46 @@ void Renderer::Impl::LogTempProgress(u32 seconds) const {
                           seconds, waited, where, start, end, at(kProgressXfer)));
 }
 
-void Renderer::Impl::Retire() {
+// No batch took the frame's fence (out of memory twice), so no later wait covers what its slot has on the queues: waited for
+// here, with no queue lock held (they may be one mutex). The semaphores left signaled are made anew, as nothing will wait for
+// them. False: that failed too, and the slot cannot be used again, which ends the session.
+bool Renderer::Impl::DrainSlot(bool copies, Orphans orphans) {
+    const char* step = "upload drain";
+    VkResult e = VK_SUCCESS;
+    if (copies) {
+        std::scoped_lock lock(*xfer_lock);
+        e = vkQueueWaitIdle(xfer);
+    }
+    if (e == VK_SUCCESS && orphans.bound) {
+        step = "bind drain", e = vkWaitForFences(dev, 1, &bind_fence, VK_TRUE, ~0ull);
+        if (e == VK_SUCCESS) e = vkResetFences(dev, 1, &bind_fence);
+        if (e == VK_SUCCESS) bind_busy = false;
+    }
+    if (e == VK_SUCCESS && orphans.rendered) {
+        std::scoped_lock lock(*queue_lock);
+        step = "frame drain", e = vkQueueWaitIdle(queue);
+    }
+    const VkSemaphoreCreateInfo semi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (auto [orphan, s] : {std::pair{orphans.copied, &copied}, {orphans.bound, &bound_sem}, {orphans.rendered, &rendered}}) {
+        VkSemaphore fresh = VK_NULL_HANDLE;
+        if (e != VK_SUCCESS || !orphan) continue;
+        step = "semaphore replacement", e = vkCreateSemaphore(dev, &semi, nullptr, &fresh);
+        if (e == VK_SUCCESS) vkDestroySemaphore(dev, std::exchange(*s, fresh), nullptr);
+    }
+    if (e == VK_SUCCESS) return true;
+    TempLost(step, e), QueueError(step, e);
+#ifndef GOW3_OFFLINE
+    if (!temp_lost.exchange(true)) Gow3::GpuThread::DeviceLost(step);
+#else
+    temp_lost = true;
+#endif
+    return false;
+}
+
+VkResult Renderer::Impl::Retire() {
     if (!flight.busy) {
         DrainRetiredElements();
-        return;
+        return VK_SUCCESS;
     }
     const auto temp_t0 = DiagNow();
     frame_phase.store("waiting for the GPU to finish the frame before", std::memory_order_relaxed);
@@ -1598,7 +1637,7 @@ void Renderer::Impl::Retire() {
         QueueError("fence wait", waited);
         flight.back.clear(), flight.queries = 0;  // the readback and query copies of a frame not waited for hold no data for the guest
         // A lost device signals nothing again: no fence reset, nothing retired (TempLost has ended the session).
-        if (waited == VK_ERROR_DEVICE_LOST) return;
+        if (waited == VK_ERROR_DEVICE_LOST) return waited;
     }
     GOW3_DIAG temp_fence_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - temp_t0).count();
     vkResetFences(dev, 1, &flight.fence);
@@ -1667,6 +1706,7 @@ void Renderer::Impl::Retire() {
                     std::fprintf(stderr, "PROF %.4f ms %s\n", (ts[4 + i] - ts[3 + i]) * tick_ms, flight.prof_label[i / 2].c_str());
         }
     }
+    return waited;
 }
 
 bool Renderer::Retired() {
@@ -2103,14 +2143,25 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         vkEndCommandBuffer(r.xfer_cmd);
     }
     const auto temp_tail = DiagNow();
+    if (r.temp_lost.load(std::memory_order_relaxed)) return;  // the session is ending: DrainSlot may have left this slot unusable
     frame_phase.store("submitting uploads", std::memory_order_relaxed);
     VkResult xfer_result = VK_SUCCESS;
     if (need_xfer) {
         const VkSubmitInfo xi{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &r.xfer_cmd, 1, &r.copied};
-        std::scoped_lock lock(*r.xfer_lock);
-        temp_call = "xfer submit", xfer_result = vkQueueSubmit(r.xfer, 1, &xi, VK_NULL_HANDLE), temp_call = nullptr;
-        r.TempLost("xfer submit", xfer_result);
-        if (xfer_result != VK_SUCCESS) r.QueueError("upload submit", xfer_result);
+        const auto submit_uploads = [&](const char* step) {
+            std::scoped_lock lock(*r.xfer_lock);
+            temp_call = "xfer submit", xfer_result = vkQueueSubmit(r.xfer, 1, &xi, VK_NULL_HANDLE), temp_call = nullptr;
+            r.TempLost("xfer submit", xfer_result);
+            if (xfer_result != VK_SUCCESS) r.QueueError(step, xfer_result);
+        };
+        submit_uploads("upload submit");
+        // Out of memory leaves the command buffer and its semaphore as they were: once more with the frame before retired, before
+        // anything of this frame's goes. Retire hands guest writes over, so not under the lock.
+        if (xfer_result != VK_SUCCESS && xfer_result != VK_ERROR_DEVICE_LOST) {
+            const VkResult retired = r.Retire();
+            if (retired == VK_ERROR_DEVICE_LOST) return;
+            if (retired == VK_SUCCESS) submit_uploads("second upload submit");
+        }
         // A lost device runs and signals nothing: no later bind, submit or wait (TempLost has ended the session).
         if (xfer_result == VK_ERROR_DEVICE_LOST) return;
     }
@@ -2134,7 +2185,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
         wait_stages[wait_count++] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     }
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait_count, waits, wait_stages, 2, both, rb_async ? 1u : 0u, &r.rendered};
-    VkResult submitted = VK_SUCCESS;
+    bool frame_ok = false, rb_ok = true;
     bool signaled = true;  // the frame's fence will be signaled (else Retire must not wait for it)
     VkResult bound = VK_SUCCESS;
     const char* bind_step = "binding guest memory pages";  // the step that failed, for QueueError
@@ -2196,29 +2247,49 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
             }
         }
         frame_phase.store("submitting the frame", std::memory_order_relaxed);
-        temp_call = "submit", submitted = vkQueueSubmit(r.queue, 1, &si, rb_async ? VK_NULL_HANDLE : r.fence), temp_call = nullptr;
+        temp_call = "submit";
+        const VkResult submitted = vkQueueSubmit(r.queue, 1, &si, rb_async ? VK_NULL_HANDLE : r.fence);
+        temp_call = nullptr, frame_ok = submitted == VK_SUCCESS;
         r.TempLost("submit", submitted);
-        if (submitted != VK_SUCCESS) {
+        if (!frame_ok) {
             r.QueueError("frame submit", submitted);
             if (submitted == VK_ERROR_DEVICE_LOST) return;
-            if (!rb_async) signaled = vkQueueSubmit(r.queue, 0, nullptr, r.fence) == VK_SUCCESS;  // the fence at least, after the work before
+            // The uploads and the binds signal their semaphores all the same: a batch without commands waits for them in the frame's
+            // place (the slot's next frame signals them again), then signals the fence.
+            VkSubmitInfo take = si;
+            take.commandBufferCount = 0, take.signalSemaphoreCount = 0;
+            const VkResult taken = vkQueueSubmit(r.queue, 1, &take, r.fence);
+            r.TempLost("frame recovery submit", taken);
+            if (taken == VK_ERROR_DEVICE_LOST) return;
+            signaled = taken == VK_SUCCESS;
         }
     }
-    if (rb_async) {
+    if (rb_async && frame_ok) {
         const VkPipelineStageFlags rb_wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
         std::scoped_lock lock(*r.xfer_lock);
-        // The frame's semaphore only when the frame went: a readback that waits for nothing still signals the fence.
-        const VkSubmitInfo ri{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, submitted == VK_SUCCESS ? 1u : 0u, &r.rendered, &rb_wait_stage, 1, &r.rb_cmd};
-        temp_call = "readback submit", submitted = vkQueueSubmit(r.rbq, 1, &ri, r.fence), temp_call = nullptr;
+        VkSubmitInfo ri{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 1, &r.rendered, &rb_wait_stage, 1, &r.rb_cmd};
+        temp_call = "readback submit";
+        const VkResult submitted = vkQueueSubmit(r.rbq, 1, &ri, r.fence);
+        temp_call = nullptr, rb_ok = submitted == VK_SUCCESS;
         r.TempLost("readback submit", submitted);
-        if (submitted != VK_SUCCESS) {
+        if (!rb_ok) {
             r.QueueError("readback submit", submitted);
             if (submitted == VK_ERROR_DEVICE_LOST) return;
-            signaled = vkQueueSubmit(r.rbq, 0, nullptr, r.fence) == VK_SUCCESS;
+            ri.commandBufferCount = 0;  // as above, for `rendered`
+            const VkResult taken = vkQueueSubmit(r.rbq, 1, &ri, r.fence);
+            r.TempLost("readback recovery submit", taken);
+            if (taken == VK_ERROR_DEVICE_LOST) return;
+            signaled = taken == VK_SUCCESS;
         }
     }
+    if (!frame_ok || !rb_ok) r.back.clear();  // never copied to the host
     const auto temp_submitted = DiagNow();
-    r.Retire();
+    const VkResult retired = r.Retire();
+    if (!signaled) {
+        if (retired == VK_ERROR_DEVICE_LOST) return;
+        const Impl::Orphans orphans{!frame_ok && need_xfer && xfer_result == VK_SUCCESS, !frame_ok && has_binds && bound == VK_SUCCESS, frame_ok};
+        if (!r.DrainSlot(need_xfer, orphans)) return;
+    }
     frame_phase.store("freeing retired resources", std::memory_order_relaxed);
     r.Reap();
     const auto t_retired = DiagNow();
@@ -2258,7 +2329,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     }
     r.NoteFrameBuffers();
     r.SwapFrame();
-    r.flight.busy = signaled, r.flight.queries = signaled ? (u32)r.query_blocks.size() : 0, r.flight.frame = r.frame;
+    r.flight.busy = signaled, r.flight.queries = signaled && frame_ok ? (u32)r.query_blocks.size() : 0, r.flight.frame = r.frame;
     r.stage_at = 0, r.stage_used = 0;  // the retired frame's staging chunks
     r.TrimFrameBuffers();
     GOW3_DIAG r.stats.record_ms = ms(t_begin, t_recorded), r.stats.gpu_ms = retire_ms;

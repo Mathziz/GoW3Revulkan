@@ -1241,7 +1241,12 @@ struct Renderer::Impl {
         std::swap(prof_base, flight.prof_base), std::swap(prof_n, flight.prof_n), std::swap(prof_label, flight.prof_label);
         prof_n = 0, prof_label.clear();
     }
-    void Retire();  // waits for the frame in flight and hands its GPU writes to the caller
+    VkResult Retire();  // waits for the frame in flight and hands its GPU writes to the caller; the wait's result
+    // Which semaphores of the frame's slot a queue signals with no batch left to wait for them (Submit).
+    struct Orphans {
+        bool copied = false, bound = false, rendered = false;
+    };
+    bool DrainSlot(bool copies, Orphans orphans);
 
     // ---- Occlusion queries, predication and GPU timestamps (vk_gpu.cpp) ----
     // Occlusion queries (PIXEL_PIPE_STAT_DUMP events into 128-byte blocks, the begin at +0, the end at +8), kQueries per
