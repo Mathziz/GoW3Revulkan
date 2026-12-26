@@ -99,22 +99,26 @@ void WriteFrames() {
     const std::string name = std::format("frames-{}.bin", stamp);
     // Header: magic, record sizes, record counts; then the frames, flips, presents and compiles, oldest first.
     const u32 sizes[4]{sizeof(Frame), sizeof(Flip), sizeof(Present), sizeof(Compile)};
-    const u64 ends[4]{frames.End(), flips.End(), presents.End(), compiles.End()};
-    const u64 counts[4]{std::min(ends[0], kRing), std::min(ends[1], kRing), std::min(ends[2], kRing), std::min(ends[3], kRing)};
+    u64 counts[4];
     std::vector<u8> bin;
-    bin.reserve(8 + sizeof(sizes) + sizeof(counts) + counts[0] * sizeof(Frame) + counts[1] * sizeof(Flip) +
-                counts[2] * sizeof(Present) + counts[3] * sizeof(Compile));
     const auto append_raw = [&](const void* p, size_t n) {
         const auto* b = static_cast<const u8*>(p);
         bin.insert(bin.end(), b, b + n);
     };
-    append_raw("GOW3FRM2", 8);
-    append_raw(sizes, sizeof(sizes));
-    append_raw(counts, sizeof(counts));
-    frames.AppendTo(bin, ends[0]);
-    flips.AppendTo(bin, ends[1]);
-    presents.AppendTo(bin, ends[2]);
-    compiles.AppendTo(bin, ends[3]);
+    {
+        std::scoped_lock lock(rings_mutex);
+        const u64 ends[4]{frames.End(), flips.End(), presents.End(), compiles.End()};
+        for (int k = 0; k < 4; ++k) counts[k] = std::min(ends[k], kRing);
+        bin.reserve(8 + sizeof(sizes) + sizeof(counts) + counts[0] * sizeof(Frame) + counts[1] * sizeof(Flip) +
+                    counts[2] * sizeof(Present) + counts[3] * sizeof(Compile));
+        append_raw("GOW3FRM2", 8);
+        append_raw(sizes, sizeof(sizes));
+        append_raw(counts, sizeof(counts));
+        frames.AppendTo(bin, ends[0]);
+        flips.AppendTo(bin, ends[1]);
+        presents.AppendTo(bin, ends[2]);
+        compiles.AppendTo(bin, ends[3]);
+    }
     DumpArchive::Add(name, bin);
 
     std::string names_txt; // host call ids of the frames' `game.longest`, one per line

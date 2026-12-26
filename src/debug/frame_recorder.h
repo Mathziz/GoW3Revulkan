@@ -3,13 +3,14 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include "debug/debug.h"
 #include "orbis/common/types.h"
 
 // Frame recorder: per frame, the game's submit and the GPU thread's phases, stalls and counts; per flip and present,
-// their times (steady_clock ns: QPC, the clock of ETW traces); per program compiled, what made it a new variant. Plain
-// stores into fixed rings, one writer each, written to frames-<time>.bin when the window closes (debug runs), read by
+// their times (steady_clock ns: QPC, the clock of ETW traces); per program compiled, what made it a new variant. Kept
+// in fixed rings, one writer each, written to frames-<time>.bin when the window closes (debug runs), read by
 // tools\framestat. The rings exist only in debug runs, and callers check DebugEnabled() before using them.
 namespace Gow3::Recorder {
 constexpr u64 kRing = 1 << 16;
@@ -42,13 +43,21 @@ struct Compile {  // Gpu::Stats::Compile, of the frame `n` whose Submit returned
     u64 n, prog, key;
     u32 stage, changed, slot, us, was[2], now[2];
 };
+// One for the four rings: the export copies them all while the threads go on recording, and a full ring's next record
+// overwrites the oldest one it is to copy.
+inline std::mutex rings_mutex;
 template <class T> struct Ring {
     std::unique_ptr<T[]> v{DebugEnabled() ? new T[kRing] : nullptr};
     std::atomic<u64> n{0};
-    T& Next() { return v[n.load(std::memory_order_relaxed) % kRing] = {}; }
-    void Commit() { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
+    T next{};  // the writer's own until Commit: no lock is held in between, as records of two rings nest (gpu_thread.cpp)
+    T& Next() { return next = {}; }
+    void Commit() {
+        std::scoped_lock lock(rings_mutex);
+        const u64 at = n.load(std::memory_order_relaxed);
+        v[at % kRing] = next, n.store(at + 1, std::memory_order_release);
+    }
     u64 End() const { return n.load(std::memory_order_acquire); }
-    // The records before `end` (End() when the header was written: the threads go on recording), oldest first.
+    // The records before `end` (End() under the same hold of rings_mutex), oldest first.
     void AppendTo(std::vector<u8>& out, u64 end) const {
         for (u64 i = end > kRing ? end - kRing : 0; i < end;) {
             const u64 run = std::min(end - i, kRing - i % kRing);
