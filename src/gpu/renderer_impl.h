@@ -332,6 +332,11 @@ struct Renderer::Impl {
     // A queue operation that failed (logged once per place, with the video memory): its semaphores and fence are not signaled,
     // so whatever would wait for them is told not to (Submit), instead of the GPU or this thread waiting for good.
     void QueueError(const char* where, VkResult r);
+    // A submit that fails for good: the log and the session end with its cause (SubmitFailed), which no lost device is.
+    void EndSession(const char* step, VkResult e, u32 tries);
+    // Memory no frame can reach, those recorded and not submitted yet included: chunks whose unbinds are done, image blocks
+    // without an image (an evicted one lives until its last frame retires). The chunks freed, whether a block was.
+    std::pair<u32, bool> FreeIdleMemory();
     void RelieveMemory();  // the GPU has not finished a frame for seconds: what nothing in flight uses goes back to the driver
     std::string BudgetText() const;  // device-local heaps: in use of the budget (VK_EXT_memory_budget)
     std::string HeldText();          // what this renderer holds by kind, in MB (refused allocations, GPU stall report)
@@ -1242,11 +1247,7 @@ struct Renderer::Impl {
         prof_n = 0, prof_label.clear();
     }
     VkResult Retire();  // waits for the frame in flight and hands its GPU writes to the caller; the wait's result
-    // Which semaphores of the frame's slot a queue signals with no batch left to wait for them (Submit).
-    struct Orphans {
-        bool copied = false, bound = false, rendered = false;
-    };
-    bool DrainSlot(bool copies, Orphans orphans);
+    bool RenewRendered();
 
     // ---- Occlusion queries, predication and GPU timestamps (vk_gpu.cpp) ----
     // Occlusion queries (PIXEL_PIPE_STAT_DUMP events into 128-byte blocks, the begin at +0, the end at +8), kQueries per

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <functional>
 #include <span>
+#include <string>
 #include "orbis/common/types.h"
 
 namespace Gpu {
@@ -29,6 +30,8 @@ void SetSpareArenas(u64 half, u64 small);
 // session ends as closing the window does, and no frame from then on reports its fences or labels to the game. A debug run logs
 // the renderer's fault report first.
 void DeviceLost(const char* where);
+// The same end for a frame no queue would take (out of memory past the renderer's retries): `cause` goes to the log.
+void SubmitFailed(const std::string& cause);
 
 // ---- Display ----
 // The image the renderer drew at a display buffer's guest address; callable from any thread.

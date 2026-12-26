@@ -60,7 +60,7 @@ std::atomic<u64> submitted{0};
 std::atomic<u64> copied{0};  // the last submit whose memory the renderer has staged (BeginFrame)
 u64 resting[2];              // SetSpareArenas (game main thread, like Submit and AwaitCopies)
 std::atomic<bool> cinematic_active{false};
-std::atomic_flag device_lost;  // DeviceLost: the GPU results of every frame from then on are undefined
+std::atomic_flag device_lost;  // DeviceLost, SubmitFailed: the GPU results of every frame from then on are undefined
 
 // The renderer, created on the GPU thread at the first submit after the window's device exists. GOW3_NULL_GPU=1 keeps
 // the GPU null (fences only). Never destroyed: process exit tears the device down.
@@ -588,11 +588,9 @@ void AwaitCopies() {
         temp_held_us.fetch_add(u64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
 }
 
-void DeviceLost(const char* where) {
-    if (device_lost.test_and_set(std::memory_order_acq_rel)) return;
-    if (auto* r = live.load(std::memory_order_acquire)) r->ReportDeviceLost(where);  // the presenter's -4 never reaches TempLost
-    Log(std::format("GPU thread: device lost ({}) during submit {}; the session ends once the log and the session archive are written",
-                    where, busy_frame.load(std::memory_order_relaxed)));
+static void CloseSession(const std::string& cause) {
+    Log(std::format("GPU thread: {} during submit {}; the session ends once the log and the session archive are written", cause,
+                    busy_frame.load(std::memory_order_relaxed)));
     // The window's exit path writes the log last, after shutdown steps that may block on the lost device.
     try {
         FlushLog(PortDirectory() / PortDir::Logs / "gow3.log");
@@ -600,6 +598,16 @@ void DeviceLost(const char* where) {
         Log(std::format("GPU thread: the log could not be saved ({})", e.what()));
     }
     if (!Window::RequestQuit()) Log("GPU thread: the quit request could not be queued; closing the window ends the session");
+}
+
+void DeviceLost(const char* where) {
+    if (device_lost.test_and_set(std::memory_order_acq_rel)) return;
+    if (auto* r = live.load(std::memory_order_acquire)) r->ReportDeviceLost(where);  // the presenter's -4 never reaches TempLost
+    CloseSession(std::format("device lost ({})", where));
+}
+
+void SubmitFailed(const std::string& cause) {
+    if (!device_lost.test_and_set(std::memory_order_acq_rel)) CloseSession(cause);
 }
 
 // ---- Display ----
