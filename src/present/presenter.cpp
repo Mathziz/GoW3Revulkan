@@ -37,7 +37,19 @@ struct Scaled { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; Vk
 struct Buffer { VkBuffer buffer{}; VkDeviceMemory memory{}; VkDeviceSize size{}; };
 struct CmaaState { Scaled edges, heads, output; std::array<Buffer, 5> buffers; };
 struct Frame { VkCommandBuffer cmd; VkFence fence; VkSemaphore acquired; VkImageView game{}, linear{}; VkImage game_image{}; VkFormat game_format{}; std::vector<Scaled> scaled; CmaaState cmaa; Scaled retired_fxaa, retired_rcas; bool probed{}, stamped{}; };
-SDL_Window* window;
+SDL_Window* window;  // main thread only, as SDL asks: the presentation thread reads window_state
+struct WindowState {
+    SDL_WindowFlags flags;
+    int width, height;  // pixels
+#ifdef _WIN32
+    HMONITOR monitor;
+#endif
+    bool switching;  // between WindowChanging and WindowChanged: no frames
+    u64 revision;    // a decision taken on an older one is dropped
+};
+std::mutex window_mutex;
+WindowState window_state;
+SDL_WindowID watched_window{};  // main thread only; 0 once the window is destroyed
 VkDevice device;
 VkQueue queue;
 VkSurfaceFormatKHR format;
@@ -68,15 +80,22 @@ std::atomic<PresentationTiming*> timing{};
 u64 present_id{};
 bool reflex_requested{};
 #ifdef _WIN32
-// Borderless and Exclusive display modes (VK_EXT_full_screen_exclusive, application controlled): exclusive access is held while
-// the window has the input focus and released when it loses it, so Alt+Tab and overlay windows get the composed desktop back
-// (composed, the NVIDIA DXGI layer copies every frame). Windowed never goes exclusive (the NVIDIA native present method
-// otherwise makes a full-screen window exclusive by itself).
-// Lost (taken away by the driver, e.g. on Alt+Tab): NVIDIA then fails every acquire with it until it is taken again, so no
-// frames are drawn meanwhile. Refused: composed for the rest of the run (retrying it left the screen black).
-bool exclusive_mode{}, exclusive_held{}, exclusive_lost{};
+// Borderless and Exclusive display modes (VK_EXT_full_screen_exclusive): full screen, the swapchain is application controlled.
+// Exclusive access is held while the window has the input focus and released when it loses it, so Alt+Tab and overlay windows
+// get the composed desktop back (composed, the NVIDIA DXGI layer copies every frame). A controlled swapchain presents only
+// while it has the access, so no frames are drawn without the focus. In a window (F11, or the Windowed mode) the swapchain is
+// composed and disallows it (the NVIDIA native present method otherwise makes a full-screen window exclusive by itself).
+bool exclusive_mode{};       // the settings allow it: neither Windowed nor Mailbox
+bool exclusive_held{};       // the swapchain has the access
+bool swapchain_exclusive{};  // the swapchain is application controlled
+bool rebuild{};              // the swapchain is remade before the next frame
+bool refused{};              // by the driver: composed for the rest of the run (retrying it left the screen black)
+bool retry_lost{};           // the access was lost and nothing was presented since
+bool fallback{};             // lost twice in a row, not supported on the monitor, or refused at the creation: composed until the window leaves full screen
+u64 swapchain_generation{};  // names the swapchain in the log
 PFN_vkAcquireFullScreenExclusiveModeEXT acquire_exclusive;
 PFN_vkReleaseFullScreenExclusiveModeEXT release_exclusive;
+PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR surface_capabilities;
 #endif
 u64 flipped_frame{};
 std::atomic<u64> rendered_frame{};
@@ -385,17 +404,93 @@ void DestroySwapchainViews() {
     views.clear(); rendered.clear();
 }
 
-// False while the window has no area (minimized).
-bool CreateSwapchain() {
+void PublishWindow() {
+    if (!watched_window) return;
+    WindowState state{.flags = SDL_GetWindowFlags(window)};
+    SDL_GetWindowSizeInPixels(window, &state.width, &state.height);
+#ifdef _WIN32
+    const HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (hwnd) state.monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+#endif
+    std::scoped_lock lock(window_mutex);
+    if (!window_state.switching && window_state.flags == state.flags && window_state.width == state.width && window_state.height == state.height
+#ifdef _WIN32
+        && window_state.monitor == state.monitor
+#endif
+    ) return;
+    state.revision = window_state.revision + 1;
+    window_state = state;
+}
+
+// Runs on the main thread as SDL changes the window's state, also inside the system's modal loops (a message box, the window
+// being dragged), which keep the event loop from running. Nothing is published during a full-screen switch: SDL sends its events
+// before the window has its final style and size, and WindowChanged publishes them.
+bool SDLCALL WatchWindow(void*, SDL_Event* event) {
+    if (event->type < SDL_EVENT_WINDOW_FIRST || event->type > SDL_EVENT_WINDOW_LAST || !SDL_IsMainThread() ||
+        !watched_window || event->window.windowID != watched_window) return true;
+    if (event->type == SDL_EVENT_WINDOW_DESTROYED) {
+        std::scoped_lock lock(window_mutex);
+        watched_window = 0;
+        window_state = {.flags = SDL_WINDOW_MINIMIZED, .revision = window_state.revision + 1};  // for good: no monitor, no frames
+    } else if (!window_state.switching && event->type != SDL_EVENT_WINDOW_ENTER_FULLSCREEN) {
+        PublishWindow();
+    }
+    return true;
+}
+
+WindowState ReadWindow() {
+    std::scoped_lock lock(window_mutex);
+    return window_state;
+}
+
+#ifdef _WIN32
+std::string SwapchainName() {
+    return std::format("swapchain {}, {}", swapchain_generation, swapchain_exclusive ? "controlled" : "composed");
+}
+
+// `flags` only names the reason in the log; without them the release comes from a swapchain recreation.
+void ReleaseIfNeeded(bool release, SDL_WindowFlags flags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_INPUT_FOCUS) {
+    if (!release || !exclusive_held || !swapchain) return;
+    Check(release_exclusive(device, swapchain), "Release exclusive full screen");  // out of memory or surface lost: no retry
+    exclusive_held = false;
+    const char* reason = flags & SDL_WINDOW_MINIMIZED ? "minimized" : !(flags & SDL_WINDOW_INPUT_FOCUS) ? "focus"
+                       : !(flags & SDL_WINDOW_FULLSCREEN) ? "left fullscreen" : "recreate";
+    Log(std::format("Presentation: exclusive full screen released ({}): {}", SwapchainName(), reason));
+}
+
+bool ExclusiveSupported(HMONITOR handle) {
+    const auto& vk = Vulkan::Get();
+    VkSurfaceFullScreenExclusiveWin32InfoEXT monitor{.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT, .hmonitor = handle};
+    const VkSurfaceFullScreenExclusiveInfoEXT exclusive{.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
+        .pNext = &monitor, .fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT};
+    const VkPhysicalDeviceSurfaceInfo2KHR surface{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, .pNext = &exclusive, .surface = vk.surface};
+    VkSurfaceCapabilitiesFullScreenExclusiveEXT support{.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_FULL_SCREEN_EXCLUSIVE_EXT};
+    VkSurfaceCapabilities2KHR caps{.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, .pNext = &support};
+    Check(surface_capabilities(vk.physical, &surface, &caps), "Query exclusive full screen support");
+    return support.fullScreenExclusiveSupported;
+}
+#endif
+
+// False while the window has no area (minimized) or once `state` is out of date: the swapchain and its extent stay, and it is
+// still to be remade. False too when the driver refuses a controlled one: there is none then, and the next is composed.
+bool CreateSwapchain([[maybe_unused]] bool controlled, const WindowState& state) {
     const auto& vk = Vulkan::Get();
     VkSurfaceCapabilitiesKHR caps{};
     Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &caps), "Query surface");
-    int width{}, height{};
-    SDL_GetWindowSizeInPixels(window, &width, &height);
-    extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{
-        std::clamp(u32(width), caps.minImageExtent.width, caps.maxImageExtent.width),
-        std::clamp(u32(height), caps.minImageExtent.height, caps.maxImageExtent.height)};
-    if (!extent.width || !extent.height) return false;
+    const VkExtent2D size = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{
+        std::clamp(u32(state.width), caps.minImageExtent.width, caps.maxImageExtent.width),
+        std::clamp(u32(state.height), caps.minImageExtent.height, caps.maxImageExtent.height)};
+    if (!size.width || !size.height) return false;
+#ifdef _WIN32
+    if (ReadWindow().revision != state.revision) return false;
+    const HMONITOR handle = controlled ? state.monitor : nullptr;
+    if (controlled && (!handle || !ExclusiveSupported(handle))) {
+        if (ReadWindow().revision != state.revision) return false;
+        Log(handle ? "Presentation: exclusive full screen not supported on this monitor; composed until the window leaves full screen"
+                   : "Presentation: no monitor for exclusive full screen; composed until the window leaves full screen");
+        controlled = false, fallback = true;
+    }
+#endif
     VkResult idle;
     {
         // No other thread may use any queue of the device meanwhile. Released before Detach takes handle_mutex: Present takes that first.
@@ -403,79 +498,144 @@ bool CreateSwapchain() {
         idle = vkDeviceWaitIdle(device);
     }
     Check(idle, "Wait for the device");
-    if (auto* t = timing.load(std::memory_order_acquire)) t->Detach();
-    DestroySwapchainViews();
 #ifdef _WIN32
-    if (std::exchange(exclusive_held, false)) release_exclusive(device, swapchain);
-    VkSurfaceFullScreenExclusiveWin32InfoEXT monitor{.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT,
-        .hmonitor = exclusive_mode ? MonitorFromWindow(static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-                                         SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)), MONITOR_DEFAULTTONEAREST) : nullptr};
+    if (ReadWindow().revision != state.revision) return false;
+#endif
+    if (auto* t = timing.load(std::memory_order_acquire); swapchain && t) t->Detach();
+#ifdef _WIN32
+    ReleaseIfNeeded(true);  // before the creation, which could hand the access over to the new swapchain
+    VkSurfaceFullScreenExclusiveWin32InfoEXT monitor{.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT, .hmonitor = handle};
     const VkSurfaceFullScreenExclusiveInfoEXT exclusive{.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
-        .pNext = exclusive_mode ? &monitor : nullptr,
-        .fullScreenExclusive = exclusive_mode ? VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT : VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT};
+        .pNext = controlled ? &monitor : nullptr,
+        .fullScreenExclusive = controlled ? VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT : VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT};
     const void* chain = vk.full_screen_exclusive ? &exclusive : nullptr;
 #else
     const void* chain = nullptr;
 #endif
+    DestroySwapchainViews();
     const VkSwapchainLatencyCreateInfoNV latency{.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .pNext = chain, .latencyModeEnable = VK_TRUE};
     if (vk.reflex && reflex_requested) chain = &latency;
     const VkSwapchainCreateInfoKHR info{
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = chain, .surface = vk.surface,
         .minImageCount = std::min(std::max(caps.minImageCount, 3u), caps.maxImageCount ? caps.maxImageCount : UINT32_MAX),
-        .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent, .imageArrayLayers = 1,
+        .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = size, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = caps.currentTransform, .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = present_mode, .clipped = VK_TRUE, .oldSwapchain = swapchain};
     VkSwapchainKHR created{};
-    Check(vkCreateSwapchainKHR(device, &info, nullptr, &created), "Create swapchain");
+    const VkResult result = vkCreateSwapchainKHR(device, &info, nullptr, &created);
+    // The old one is retired even when the creation fails: no image can be acquired from it, nor can it be oldSwapchain again.
     if (swapchain) vkDestroySwapchainKHR(device, swapchain, nullptr);
-    swapchain = created;
+    swapchain = result == VK_SUCCESS ? created : VK_NULL_HANDLE;
+#ifdef _WIN32
+    if (controlled && result == VK_ERROR_INITIALIZATION_FAILED) {  // allowed when the window's size is not the monitor's
+        swapchain_exclusive = false, fallback = true, rebuild = true;
+        Log("Presentation: controlled swapchain refused (VK_ERROR_INITIALIZATION_FAILED); composed until the window leaves full screen");
+        return false;
+    }
+#endif
+    Check(result, "Create swapchain");
     // A swapchain keeps the image count it was created with, so the list needs no retry.
     u32 count{};
-    Check(vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr), "Count swapchain images");
-    if (!count) throw std::runtime_error("The swapchain has no images");
-    images.resize(count);
-    Check(vkGetSwapchainImagesKHR(device, swapchain, &count, images.data()), "List swapchain images");
-    images.resize(count);
-    for (auto image : images) {
-        const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
-            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format.format,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        Check(vkCreateImageView(device, &view_info, nullptr, &views.emplace_back()), "Create swapchain view");
-        const VkSemaphoreCreateInfo semaphore_info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        Check(vkCreateSemaphore(device, &semaphore_info, nullptr, &rendered.emplace_back()), "Create semaphore");
+    try {
+        Check(vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr), "Count swapchain images");
+        if (!count) throw std::runtime_error("The swapchain has no images");
+        images.resize(count);
+        Check(vkGetSwapchainImagesKHR(device, swapchain, &count, images.data()), "List swapchain images");
+        images.resize(count);
+        views.reserve(count);
+        rendered.reserve(count);
+        for (auto image : images) {
+            const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
+                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format.format,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            VkImageView view{};  // a failed creation leaves its output undefined: only valid handles are kept
+            Check(vkCreateImageView(device, &view_info, nullptr, &view), "Create swapchain view");
+            views.push_back(view);
+            const VkSemaphoreCreateInfo semaphore_info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            VkSemaphore semaphore{};
+            Check(vkCreateSemaphore(device, &semaphore_info, nullptr, &semaphore), "Create semaphore");
+            rendered.push_back(semaphore);
+        }
+    } catch (...) {
+        DestroySwapchainViews();
+        images.clear();
+        vkDestroySwapchainKHR(device, std::exchange(swapchain, VK_NULL_HANDLE), nullptr);
+#ifdef _WIN32
+        swapchain_exclusive = exclusive_held = false, rebuild = true;
+#endif
+        throw;
     }
+    extent = size;
     present_id = 0;
+#ifdef _WIN32
+    swapchain_exclusive = controlled, exclusive_held = false, rebuild = false;
+    ++swapchain_generation;
+    Log(std::format("Presentation: {} at {}x{}", SwapchainName(), size.width, size.height));
+#endif
     if (auto* t = timing.load(std::memory_order_acquire)) t->Attach(swapchain);
     return true;
 }
 
+// Ready: before a frame, the swapchain the window's state asks for, with the exclusive access if it is controlled. False: no
+// frame now. Remake: whether a result of Acquire or Present ends the frame because of the swapchain, which Ready then mends.
 #ifdef _WIN32
-// Exclusive mode: taken while the window is full screen with the input focus, given back when it loses either. Refused: exclusive
-// mode ends, and the swapchain is remade without it when the driver next fails it (NVIDIA: on the next acquire).
-void HoldExclusive() {
-    const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
-    const bool want = (flags & SDL_WINDOW_INPUT_FOCUS) && (flags & SDL_WINDOW_FULLSCREEN);
-    if (want == exclusive_held) return;
-    if (!want) return release_exclusive(device, swapchain), exclusive_held = false, Log("Presentation: exclusive full screen released");
+bool Ready(const WindowState& state) {
+    if (state.switching) return false;
+    const SDL_WindowFlags flags = state.flags;
+    const bool full = flags & SDL_WINDOW_FULLSCREEN;
+    const bool focus = flags & SDL_WINDOW_INPUT_FOCUS;
+    const bool minimized = flags & SDL_WINDOW_MINIMIZED;
+    if (!full) fallback = retry_lost = false;
+    const bool controlled = exclusive_mode && full && !refused && !fallback;
+    ReleaseIfNeeded(!controlled || !focus || minimized, flags);
+    if (minimized || (controlled && !focus)) return false;
+    if (!swapchain || rebuild || swapchain_exclusive != controlled) {
+        rebuild = true;
+        if (!CreateSwapchain(controlled, state)) return false;
+    }
+    if (ReadWindow().revision != state.revision) return false;
+    if (!swapchain_exclusive || exclusive_held) return true;
     const VkResult result = acquire_exclusive(device, swapchain);
-    exclusive_mode = exclusive_held = result == VK_SUCCESS;
-    exclusive_lost = false;  // frames again
-    Log(exclusive_held ? "Presentation: exclusive full screen acquired"
-                       : "Presentation: exclusive full screen refused (" + std::to_string(int(result)) + "); composed from now on");
+    if (result == VK_ERROR_INITIALIZATION_FAILED) {
+        if (ReadWindow().revision != state.revision) {
+            Log(std::format("Presentation: exclusive full screen refused as the window changed ({}); composed until the window leaves full screen", SwapchainName()));
+            fallback = true;
+            return false;
+        }
+        Log(std::format("Presentation: exclusive full screen refused ({}); composed from now on", SwapchainName()));
+        refused = true;
+        return false;
+    }
+    Check(result, "Acquire exclusive full screen");
+    exclusive_held = true;
+    Log(std::format("Presentation: exclusive full screen acquired ({})", SwapchainName()));
+    return true;
 }
 
-// The swapchain must be remade: out of date, or its exclusive access taken away (taken again as soon as the window has the focus;
-// a retry delay here was pushed on by every failing frame, so it never came: black screen after Alt+Tab). Out of exclusive mode
-// (refused) it is only remade, without exclusive access.
-bool Remake(VkResult result) {
-    if (result != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) return result == VK_ERROR_OUT_OF_DATE_KHR;
-    if (exclusive_mode && !std::exchange(exclusive_lost, true)) Log("Presentation: exclusive full screen lost");
+bool Remake(VkResult result, bool after_present = false) {
+    if (after_present && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) retry_lost = false;
+    const char* call = after_present ? "Present" : "Acquire";
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || (after_present && result == VK_SUBOPTIMAL_KHR)) {
+        Log(std::format("Presentation: {} returned {} ({}); remaking it", call, int(result), SwapchainName()));
+        rebuild = true;
+        return true;
+    }
+    if (result != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT || !swapchain_exclusive) return false;
     exclusive_held = false;
+    if (std::exchange(retry_lost, true)) fallback = true;
+    Log(std::format("Presentation: exclusive full screen lost at {} ({}){}", call, SwapchainName(),
+                    fallback ? "; composed until the window leaves full screen" : ""));
     return true;
 }
 #else
-bool Remake(VkResult result) { return result == VK_ERROR_OUT_OF_DATE_KHR; }
+bool Ready(const WindowState& state) { return !state.switching && (swapchain || CreateSwapchain(false, state)); }
+
+bool Remake(VkResult result, bool after_present = false) {
+    if (result != VK_ERROR_OUT_OF_DATE_KHR && !(after_present && result == VK_SUBOPTIMAL_KHR)) return false;
+    CreateSwapchain(false, ReadWindow());
+    return true;
+}
 #endif
 
 // The flipped display buffer: a view of its image the pass can sample (UNORM sibling of an sRGB format; a BGRA buffer in an
@@ -509,10 +669,7 @@ bool Show(Frame& frame, VkRect2D& area, VkExtent2D& input, u64 address, bool bgr
 }
 
 void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
-    if (!swapchain && !CreateSwapchain()) return;
-#ifdef _WIN32
-    if (exclusive_lost) return;
-#endif
+    if (!Ready(ReadWindow())) return;
     const u32 slot = frame_index;
     auto& frame = frames[slot];
     frame_index = (slot + 1) % presentation_slots;
@@ -559,7 +716,7 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     auto* t = timing.load(std::memory_order_acquire);
     const bool take_latest = latch && fifo_available && t->DisplaySlowerThanGuest();
     const auto acquired = t->Acquire(frame.acquired, take_latest ? fifo_available : VK_NULL_HANDLE, &index);
-    if (Remake(acquired)) { CreateSwapchain(); return; }
+    if (Remake(acquired)) return;
     Check(acquired, "Acquire swapchain image");
     if (take_latest) {
         // Acquire can return before the image is usable. Wait here so the shared GPU queue stays free.
@@ -682,8 +839,7 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         .pWaitSemaphores = &rendered[index], .swapchainCount = 1, .pSwapchains = &swapchain, .pImageIndices = &index};
     const VkResult presented = t->SubmitAndPresent(queue, submit, frame.fence, present, id, latch, Vulkan::QueueMutex());
     GpuThread::RecordPresent(t_start, t_acquired);
-    if (presented == VK_SUBOPTIMAL_KHR || Remake(presented)) CreateSwapchain();
-    else Check(presented, "Present");
+    if (!Remake(presented, true)) Check(presented, "Present");
 }
 
 VkPipeline CreateCompute(std::span<const u32> code, VkPipelineLayout layout, const VkSpecializationInfo* constants = nullptr) {
@@ -864,28 +1020,31 @@ void Run(const std::stop_token& token) {
     Splash::Priority priority;  // the splash's frames keep up with the shader build
     while (!token.stop_requested()) {
         priority.Update();
-#ifdef _WIN32
-        if (exclusive_mode && swapchain) HoldExclusive();  // also while no frames come (16 ms wakes)
-#endif
-        s64 latch{};
-        u64 address{};
-        bool bgra{};
-        u64 guest_frame{};
-        {
-            std::unique_lock lock(flip_mutex);
-            flip_cv.wait_for(lock, token, std::chrono::milliseconds(16), [] { return flipped; });
-            if (std::exchange(flipped, false)) latch = flip_time, guest_frame = flipped_frame;
-            else if (!ImGui::Core::HasInteractiveLayers()) continue;  // a passive layer is drawn with the game's frames
-            address = display; bgra = display_bgra;
-        }
-        if (GpuThread::CinematicActive()) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto deadline = last_movie_present + std::chrono::nanoseconds(FramePeriodNs(60));
-            if (last_movie_present != std::chrono::steady_clock::time_point{} && deadline > now)
-                Common::AccurateSleep(std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now), nullptr, false);
-            last_movie_present = std::chrono::steady_clock::now();
-        } else last_movie_present = {};
         try {
+#ifdef _WIN32
+            // Released also while no frames come (16 ms wakes); Ready does the rest. A switch with the access held leaves full screen.
+            const WindowState state = ReadWindow();
+            const SDL_WindowFlags flags = state.switching ? state.flags & ~SDL_WINDOW_FULLSCREEN : state.flags;
+            ReleaseIfNeeded(!(flags & SDL_WINDOW_FULLSCREEN) || !(flags & SDL_WINDOW_INPUT_FOCUS) || (flags & SDL_WINDOW_MINIMIZED), flags);
+#endif
+            s64 latch{};
+            u64 address{};
+            bool bgra{};
+            u64 guest_frame{};
+            {
+                std::unique_lock lock(flip_mutex);
+                flip_cv.wait_for(lock, token, std::chrono::milliseconds(16), [] { return flipped; });
+                if (std::exchange(flipped, false)) latch = flip_time, guest_frame = flipped_frame;
+                else if (!ImGui::Core::HasInteractiveLayers()) continue;  // a passive layer is drawn with the game's frames
+                address = display; bgra = display_bgra;
+            }
+            if (GpuThread::CinematicActive()) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto deadline = last_movie_present + std::chrono::nanoseconds(FramePeriodNs(60));
+                if (last_movie_present != std::chrono::steady_clock::time_point{} && deadline > now)
+                    Common::AccurateSleep(std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now), nullptr, false);
+                last_movie_present = std::chrono::steady_clock::now();
+            } else last_movie_present = {};
             Draw(GpuThread::CinematicActive() ? 0 : latch, address, bgra, guest_frame);
         } catch (const Vulkan::Error& error) {
             // VK_ERROR_DEVICE_LOST: the driver reset the GPU and nothing recovers the device, so the session ends. On a GPU with
@@ -908,6 +1067,14 @@ s64 TakeVblankCorrection() {
     auto* t = timing.load(std::memory_order_acquire);
     return t ? t->TakeCorrection() : 0;
 }
+
+void WindowChanging() {
+    if (!watched_window) return;
+    std::scoped_lock lock(window_mutex);
+    window_state.switching = true;
+    ++window_state.revision;
+}
+void WindowChanged() { PublishWindow(); }
 
 void UpdateDisplay() {
     if (auto* t = timing.load(std::memory_order_acquire)) t->UpdateDisplay(window);
@@ -937,6 +1104,10 @@ u64 FrameForFlip() { return render_frame ? render_frame : rendered_frame.load(st
 
 void Initialize(SDL_Window* sdl_window, const Config& config) {
     window = sdl_window;
+    watched_window = SDL_GetWindowID(window);
+    if (!watched_window) throw std::runtime_error(std::string("SDL_GetWindowID: ") + SDL_GetError());
+    PublishWindow();
+    if (!SDL_AddEventWatch(WatchWindow, nullptr)) throw std::runtime_error(std::string("SDL_AddEventWatch: ") + SDL_GetError());
     scaling = config.scaling_filter;
     SetSharpness(config.rcas_sharpness);
     anti_aliasing = config.anti_aliasing;
@@ -985,7 +1156,8 @@ void Initialize(SDL_Window* sdl_window, const Config& config) {
     if (exclusive_mode) {
         acquire_exclusive = reinterpret_cast<PFN_vkAcquireFullScreenExclusiveModeEXT>(vkGetDeviceProcAddr(device, "vkAcquireFullScreenExclusiveModeEXT"));
         release_exclusive = reinterpret_cast<PFN_vkReleaseFullScreenExclusiveModeEXT>(vkGetDeviceProcAddr(device, "vkReleaseFullScreenExclusiveModeEXT"));
-        exclusive_mode = acquire_exclusive && release_exclusive;
+        surface_capabilities = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(vkGetInstanceProcAddr(vk.instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
+        exclusive_mode = acquire_exclusive && release_exclusive && surface_capabilities;
     }
     if (full_screen && present_mode == VK_PRESENT_MODE_MAILBOX_KHR) Log("Presentation: Mailbox presents composed, without exclusive full screen");
 #endif

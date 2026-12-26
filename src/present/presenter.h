@@ -25,5 +25,8 @@ void BeginRender(u64 frame_id);
 void EndRender(u64 frame_id);
 u64 FrameForFlip();
 void UpdateDisplay();
+// Main thread, around a full-screen switch: no frames in between, then the presentation thread sees the window's final state.
+void WindowChanging();
+void WindowChanged();
 s64 TakeVblankCorrection();
 } // namespace Gow3::Presenter

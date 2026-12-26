@@ -585,7 +585,13 @@ void RunEventLoop(const std::filesystem::path& log_path, const std::filesystem::
             OnGamepad(controllers, event);
             continue;
         case SDL_EVENT_TOGGLE_FULLSCREEN:
-            SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            Presenter::WindowChanging();
+            if (!SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)))
+                Log(std::format("Display: full screen not switched: {}", SDL_GetError()));
+#ifdef _WIN32
+            else if (!SDL_SyncWindow(window)) Log("Display: full screen switch timed out");
+#endif
+            Presenter::WindowChanged();
             continue;
         case SDL_EVENT_RELOAD_INPUTS: Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial())); continue;
         case SDL_EVENT_TOGGLE_SIMPLE_FPS: FpsOverlay::Toggle(); continue;
