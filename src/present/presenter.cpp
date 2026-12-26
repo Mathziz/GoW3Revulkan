@@ -36,7 +36,7 @@ using Vulkan::Check;
 struct Scaled { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; VkExtent2D size{}; VkFormat format{}; bool in_general{}; };
 struct Buffer { VkBuffer buffer{}; VkDeviceMemory memory{}; VkDeviceSize size{}; };
 struct CmaaState { Scaled edges, heads, output; std::array<Buffer, 5> buffers; };
-struct Frame { VkCommandBuffer cmd; VkFence fence; VkSemaphore acquired; VkImageView game{}, linear{}; VkImage game_image{}; VkFormat game_format{}; std::vector<Scaled> scaled; CmaaState cmaa; Scaled fxaa, rcas; bool probed{}, stamped{}; };
+struct Frame { VkCommandBuffer cmd; VkFence fence; VkSemaphore acquired; VkImageView game{}, linear{}; VkImage game_image{}; VkFormat game_format{}; std::vector<Scaled> scaled; CmaaState cmaa; Scaled retired_fxaa, retired_rcas; bool probed{}, stamped{}; };
 SDL_Window* window;
 VkDevice device;
 VkQueue queue;
@@ -50,6 +50,7 @@ std::vector<VkImageView> views;
 std::vector<VkSemaphore> rendered; // per swapchain image: reused only after that image is acquired again
 VkCommandPool pool;
 std::array<Frame, 2> frames;
+Scaled fxaa, rcas;  // shared by the slots: Draw's first barrier orders one frame's reads and writes before the next one's
 u32 frame_index;
 u32 presentation_slots = 2;  // Only the presenter's command buffers, independent of the renderer and WSI images.
 
@@ -97,12 +98,14 @@ VkQueryPool probe_queries;
 enum PresentStamp : u32 { kStampStart, kStampAa, kStampScale, kStampRcas, kStampDraw, kPresentStamps };
 VkQueryPool present_queries;
 double present_tick_ms;
+struct PassConstants { float exponent, stops; };  // pass.frag; stops below 0: no RCAS
+static_assert(sizeof(PassConstants) == 8);
 struct PresentTimes { double aa, scale, rcas, draw; u32 frames; std::chrono::steady_clock::time_point since; } present_times;
 VkDescriptorSetLayout easu_set;
 VkPipelineLayout easu_layout;
 VkPipeline easu_pipeline;
 VkPipeline rcas_pipeline;  // shares EASU's layout: a sampled input and a storage output
-std::atomic<u32> rcas_sharpness{};  // percent; 0: no pass and no image
+std::atomic<u32> rcas_sharpness{};  // percent; 0: off
 VkDescriptorSetLayout cmaa_set;
 VkPipelineLayout cmaa_layout;
 std::array<VkPipeline, 4> cmaa_pipelines;
@@ -121,6 +124,9 @@ constexpr u32 easu_spv[]{
 };
 constexpr u32 rcas_spv[]{
 #include "rcas_spv.inc"
+};
+constexpr u32 pass_spv[]{
+#include "pass_spv.inc"
 };
 constexpr u32 cmaa0_spv[]{
 #include "cmaa2_0_spv.inc"
@@ -290,24 +296,44 @@ void BeginStorageWrite(VkCommandBuffer cmd, Scaled& img) {
     vkCmdPipelineBarrier2(cmd, &before);
 }
 
-// FXAA in one pass, on the display buffer's encoded values (its UNORM view: luma as the eye sees it), into an image the
-// scaling pass samples.
-// FXAA, or with `depth` (the depth of the frame that drew the display buffer, Renderer::DepthCompanion) the GoW3 AA.
-VkImageView ApplyFxaa(Frame& frame, VkExtent2D size, VkImageView depth = VK_NULL_HANDLE) {
-    auto& out = frame.fxaa;
-    ResizeScaled(out, size);
-    BeginStorageWrite(frame.cmd, out);
-    const VkDescriptorImageInfo desc[3]{{sampler, frame.game, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL},
+// One compute pass over the whole of `out`, sampled by `readers` afterwards. Bindings: 0 the source, 1 `out`, 2 the depth, if any.
+void Dispatch(VkCommandBuffer cmd, VkPipeline pass, VkPipelineLayout layout, VkImageView source, Scaled& out, u32 group, VkPipelineStageFlags2 readers,
+              std::span<const float> constants = {}, VkImageView depth = VK_NULL_HANDLE) {
+    BeginStorageWrite(cmd, out);
+    const VkDescriptorImageInfo desc[3]{{sampler, source, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL},
                                         {nearest, depth, VK_IMAGE_LAYOUT_GENERAL}};
     const VkWriteDescriptorSet writes[3]{
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[0]},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &desc[1]},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[2]}};
-    vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, depth ? gow3_pipeline : fxaa_pipeline);
-    push_descriptor(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, depth ? gow3_layout : fxaa_layout, 0, depth ? 3 : 2, writes);
-    vkCmdDispatch(frame.cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
-    ComputeBarrier(frame.cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
-    return out.view;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass);
+    push_descriptor(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, depth ? 3 : 2, writes);
+    if (!constants.empty()) vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, u32(constants.size_bytes()), constants.data());
+    vkCmdDispatch(cmd, (out.size.width + group - 1) / group, (out.size.height + group - 1) / group, 1);
+    const VkMemoryBarrier2 memory{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        .dstStageMask = readers, .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+    const VkDependencyInfo after{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &memory};
+    vkCmdPipelineBarrier2(cmd, &after);
+}
+
+// The other slot's frame may still read the shared image: that slot frees it after its next fence wait. `retired` is empty, as
+// the last Draw waited for that slot's fence.
+void Retire(Scaled& shared, Scaled& retired) { retired = std::exchange(shared, Scaled{}); }
+
+void ResizeShared(Scaled& shared, Scaled& retired, VkExtent2D size) {
+    if (shared.size.width != size.width || shared.size.height != size.height) Retire(shared, retired);
+    ResizeScaled(shared, size);
+}
+
+// FXAA in one pass, on the display buffer's encoded values (its UNORM view: luma as the eye sees it), into an image the
+// scaling pass samples.
+// FXAA, or with `depth` (the depth of the frame that drew the display buffer, Renderer::DepthCompanion) the GoW3 AA.
+VkImageView ApplyFxaa(Frame& frame, Frame& next, VkExtent2D size, VkImageView depth = VK_NULL_HANDLE) {
+    ResizeShared(fxaa, next.retired_fxaa, size);
+    Dispatch(frame.cmd, depth ? gow3_pipeline : fxaa_pipeline, depth ? gow3_layout : fxaa_layout, frame.game, fxaa, 8,
+             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, {}, depth);
+    return fxaa.view;
 }
 
 VkImageView Upscale(Frame& frame, VkImageView source, VkExtent2D input, VkExtent2D output) {
@@ -317,25 +343,12 @@ VkImageView Upscale(Frame& frame, VkImageView source, VkExtent2D input, VkExtent
         const VkExtent2D next{std::min(output.width, input.width * 2), std::min(output.height, input.height * 2)};
         auto& image = frame.scaled[stage];
         ResizeScaled(image, next);
-        BeginStorageWrite(frame.cmd, image);
-        const VkDescriptorImageInfo desc[2]{{sampler, source, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, image.view, VK_IMAGE_LAYOUT_GENERAL}};
-        const VkWriteDescriptorSet writes[2]{
-            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[0]},
-            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &desc[1]}};
         const float x = float(input.width), y = float(input.height), ox = float(next.width), oy = float(next.height);
         const float constants[16]{x / ox, y / oy, .5f * x / ox - .5f, .5f * y / oy - .5f,
                                   1.f / x, 1.f / y, 1.f / x, -1.f / y, -1.f / x, 2.f / y, 1.f / x, 2.f / y, 0.f, 4.f / y, 0.f, 0.f};
-        vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, easu_pipeline);
-        push_descriptor(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, easu_layout, 0, 2, writes);
-        vkCmdPushConstants(frame.cmd, easu_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), constants);
-        vkCmdDispatch(frame.cmd, (next.width + 15) / 16, (next.height + 15) / 16, 1);
         const bool more = next.width < output.width || next.height < output.height; // the last one is also read by RCAS
-        const VkMemoryBarrier2 memory{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | (more ? 0 : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT),
-            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
-        const VkDependencyInfo after{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &memory};
-        vkCmdPipelineBarrier2(frame.cmd, &after);
+        Dispatch(frame.cmd, easu_pipeline, easu_layout, source, image, 16,
+                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | (more ? 0 : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT), constants);
         source = image.view, input = next;
     }
     for (size_t i = stage; i < frame.scaled.size(); ++i) FreeScaled(frame.scaled[i]);
@@ -343,23 +356,17 @@ VkImageView Upscale(Frame& frame, VkImageView source, VkExtent2D input, VkExtent
     return source;
 }
 
-// AMD FidelityFX RCAS over the image about to be scaled to the swapchain (EASU's output when it enlarged).
-VkImageView ApplyRcas(Frame& frame, VkImageView source, VkExtent2D size, u32 percent) {
-    auto& out = frame.rcas;
-    ResizeScaled(out, size);
-    BeginStorageWrite(frame.cmd, out);
-    const VkDescriptorImageInfo desc[2]{{sampler, source, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL}};
-    const VkWriteDescriptorSet writes[2]{
-        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &desc[0]},
-        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &desc[1]}};
+float RcasStops(u32 percent) {
     constexpr float kMaxStops = 2.f; // the weakest setting keeps a quarter of the full sharpening
-    const float stops = kMaxStops * float(100 - percent) / 100.f;
-    vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rcas_pipeline);
-    push_descriptor(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, easu_layout, 0, 2, writes);
-    vkCmdPushConstants(frame.cmd, easu_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(stops), &stops);
-    vkCmdDispatch(frame.cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
-    ComputeBarrier(frame.cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
-    return out.view;
+    return kMaxStops * float(100 - percent) / 100.f;
+}
+
+// AMD FidelityFX RCAS over the image about to be scaled to the swapchain, when the pass cannot do it itself (Draw).
+VkImageView ApplyRcas(Frame& frame, Frame& next, VkImageView source, VkExtent2D size, u32 percent) {
+    ResizeShared(rcas, next.retired_rcas, size);
+    const float stops = RcasStops(percent);
+    Dispatch(frame.cmd, rcas_pipeline, easu_layout, source, rcas, 8, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, {&stops, 1});
+    return rcas.view;
 }
 
 // The sRGB (srgb) or UNORM sibling of an 8-bit format, or UNDEFINED. sRGB display buffers are sampled through the UNORM view,
@@ -509,8 +516,10 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     const u32 slot = frame_index;
     auto& frame = frames[slot];
     frame_index = (slot + 1) % presentation_slots;
+    auto& next = frames[frame_index];  // this slot again when it is the only one
     const auto t_start = std::chrono::steady_clock::now();  // frame recorder: the fence and acquire waits, then the present
     Check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX), "Wait for presentation slot");
+    FreeScaled(frame.retired_fxaa), FreeScaled(frame.retired_rcas);
     if (frame.stamped) {
         std::array<u64, kPresentStamps> ts{};
         if (vkGetQueryPoolResults(device, present_queries, slot * kPresentStamps, kPresentStamps, sizeof(ts), ts.data(), sizeof(u64),
@@ -581,8 +590,8 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     const bool probe = shown && probe_pipeline && Splash::NeedsFrameProbe();
     if (probe) vkCmdResetQueryPool(frame.cmd, probe_queries, slot, 1);
     // One barrier: the swapchain image (acquired at the color output stage) to a render target, the renderer's earlier
-    // writes to the display buffer (same queue) visible to the pass's texture reads, and the previous use of this frame's
-    // CMAA2 state (storage) ordered before this one.
+    // writes to the display buffer (same queue) visible to the pass's texture reads, and the previous uses of this frame's
+    // CMAA2 state (storage) and of the shared FXAA and RCAS images ordered before this one.
     constexpr VkPipelineStageFlags2 written = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     const VkMemoryBarrier2 memory{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = written,
@@ -599,10 +608,10 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
     vkCmdPipelineBarrier2(frame.cmd, &before);
     VkImageView source = frame.game;
     if (shown && frame.linear) source = ApplyCmaa(frame, input);
-    else if (shown && fxaa_pipeline) source = ApplyFxaa(frame, input);
+    else if (shown && fxaa_pipeline) source = ApplyFxaa(frame, next, input);
     else if (shown && gow3_pipeline) {
         Gpu::Surface z{};  // no depth of that frame (menus, videos): shown as it is
-        if (GpuThread::DisplayDepth(address, z) && z.view && z.w == input.width && z.h == input.height) source = ApplyFxaa(frame, input, z.view);
+        if (GpuThread::DisplayDepth(address, z) && z.view && z.w == input.width && z.h == input.height) source = ApplyFxaa(frame, next, input, z.view);
     }
     stamp(kStampAa);
     if (shown && scaling == ScalingFilter::Fsr1 && area.extent.width >= input.width && area.extent.height >= input.height &&
@@ -614,8 +623,11 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
         frame.scaled.clear();
     }
     stamp(kStampScale);
-    if (const u32 percent = rcas_sharpness.load(std::memory_order_relaxed); !percent) FreeScaled(frame.rcas);
-    else if (shown) source = ApplyRcas(frame, source, input, percent);
+    // Pixel for pixel, the pass sharpens as it draws. The splash's probe tests the sharpened image, so it needs one.
+    const u32 percent = rcas_sharpness.load(std::memory_order_relaxed);
+    const bool fused = shown && percent && !probe && input.width == area.extent.width && input.height == area.extent.height;
+    if (!percent || fused) Retire(rcas, next.retired_rcas);
+    else if (shown) source = ApplyRcas(frame, next, source, input, percent);
     stamp(kStampRcas);
     // The bars are cleared; a buffer that fills the window overwrites every pixel.
     const bool covers = shown && area.extent.width == extent.width && area.extent.height == extent.height;
@@ -632,8 +644,8 @@ void Draw(s64 latch, u64 address, bool bgra, u64 guest_frame) {
                                          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &image};
         vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         push_descriptor(frame.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &write);
-        const float exponent = output_gamma.load(std::memory_order_relaxed);
-        vkCmdPushConstants(frame.cmd, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(exponent), &exponent);
+        const PassConstants constants{output_gamma.load(std::memory_order_relaxed), fused ? RcasStops(percent) : -1.f};
+        vkCmdPushConstants(frame.cmd, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
         vkCmdSetViewport(frame.cmd, 0, 1, &viewport);
         vkCmdSetScissor(frame.cmd, 0, 1, &area);
         vkCmdDraw(frame.cmd, 3, 1, 0, 0);
@@ -689,45 +701,7 @@ VkPipeline CreateCompute(std::span<const u32> code, VkPipelineLayout layout, con
     return result;
 }
 
-// The pass's fragment shader: `filtered` resamples with Lanczos for FSR 1 and is a plain texture read otherwise.
-std::string PassFragmentShader(ScalingFilter filter) {
-    static constexpr const char* lanczos = R"(
-float weight(float x) {
-    x = abs(x);
-    if (x < 0.00001) return 1.0;
-    if (x >= 2.0) return 0.0;
-    float p = 3.141592653589793 * x;
-    return sin(p) * sin(p * 0.5) / (p * p * 0.5);
-}
-vec4 filtered(vec2 uv) {
-    ivec2 size = textureSize(game, 0);
-    vec2 ratio = max(fwidth(uv) * vec2(size), vec2(1.0));
-    if (max(ratio.x, ratio.y) <= 1.0001) return texture(game, uv);
-    vec2 pos = uv * vec2(size) - 0.5;
-    ivec2 center = ivec2(floor(pos));
-    ivec2 radius = ivec2(ceil(2.0 * ratio));
-    vec4 sum = vec4(0.0);
-    float total = 0.0;
-    for (int y = -radius.y; y <= radius.y; ++y) {
-        float wy = weight((float(center.y + y) - pos.y) / ratio.y);
-        for (int x = -radius.x; x <= radius.x; ++x) {
-            float w = wy * weight((float(center.x + x) - pos.x) / ratio.x);
-            sum += texelFetch(game, clamp(center + ivec2(x, y), ivec2(0), size - 1), 0) * w;
-            total += w;
-        }
-    }
-    return sum / total;
-})";
-    return std::string(R"(#version 450
-layout(set = 0, binding = 0) uniform sampler2D game;
-layout(push_constant) uniform Output { float gamma; };
-layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 color;)") + (filter == ScalingFilter::Fsr1 ? lanczos : "\nvec4 filtered(vec2 uv) { return texture(game, uv); }") + R"(
-void main() { color = vec4(pow(max(filtered(uv).rgb, 0.0), vec3(gamma)), 1.0); }
-)";
-}
-
-// The pass: a full-screen triangle (no vertex buffers) and one texture read, compiled once at startup.
+// The pass: a full-screen triangle (no vertex buffers) and pass.frag.
 void CreatePass(const Config& config) {
     static constexpr const char* vertex = R"(#version 450
 layout(location = 0) out vec2 uv;
@@ -735,15 +709,14 @@ void main() {
     uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 })";
-    const std::string fragment = PassFragmentShader(config.scaling_filter);
     Gcn::Compiler compiler;
     std::string error;
+    const auto vertex_spirv = compiler.Spirv(vertex, shaderc_vertex_shader, error);
+    if (vertex_spirv.empty()) throw std::runtime_error("Presentation shader: " + error);
     VkShaderModule modules[2]{};
-    const char* sources[2]{vertex, fragment.c_str()};
+    const std::span<const u32> code[2]{vertex_spirv, pass_spv};
     for (int k = 0; k < 2; ++k) {
-        const auto spirv = compiler.Spirv(sources[k], k ? shaderc_fragment_shader : shaderc_vertex_shader, error);
-        if (spirv.empty()) throw std::runtime_error("Presentation shader: " + error);
-        const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = spirv.size() * 4, .pCode = spirv.data()};
+        const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code[k].size_bytes(), .pCode = code[k].data()};
         Check(vkCreateShaderModule(device, &info, nullptr, &modules[k]), "Create presentation shader");
     }
     const VkFilter filter = VK_FILTER_LINEAR;
@@ -756,7 +729,7 @@ void main() {
         .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 1, .pBindings = &binding};
     Check(vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout), "Create presentation descriptor layout");
     // VideoOut gamma on the encoded output values: out = in ^ gamma (the PS4 curve is not documented; 0.8 brightens, as the game expects).
-    const VkPushConstantRange output_constants{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+    const VkPushConstantRange output_constants{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PassConstants)};
     const VkPipelineLayoutCreateInfo layout_info{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &output_constants};
     Check(vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout), "Create presentation pipeline layout");
@@ -825,9 +798,12 @@ void main() {
         const std::span<const u32> code[]{cmaa0_spv, cmaa1_spv, cmaa2_spv, cmaa3_spv};
         for (size_t pass = 0; pass < cmaa_pipelines.size(); ++pass) cmaa_pipelines[pass] = CreateCompute(code[pass], cmaa_layout);
     }
+    const VkBool32 lanczos = config.scaling_filter == ScalingFilter::Fsr1;
+    const VkSpecializationMapEntry lanczos_entry{0, 0, sizeof(lanczos)};
+    const VkSpecializationInfo pass_constants{1, &lanczos_entry, sizeof(lanczos), &lanczos};
     const VkPipelineShaderStageCreateInfo stages[2]{
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, modules[0], "main", nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, modules[1], "main", nullptr}};
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, modules[1], "main", &pass_constants}};
     const VkPipelineVertexInputStateCreateInfo vertex_input{.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     const VkPipelineInputAssemblyStateCreateInfo assembly{.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                           .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -864,7 +840,7 @@ void main() {
         VkShaderModule fragment_module{};
         Check(vkCreateShaderModule(device, &module_info, nullptr, &fragment_module), "Create splash frame probe shader");
         VkPipelineShaderStageCreateInfo probe_stages[]{stages[0], stages[1]};
-        probe_stages[1].module = fragment_module;
+        probe_stages[1].module = fragment_module, probe_stages[1].pSpecializationInfo = nullptr;
         const VkPipelineColorBlendAttachmentState unchanged{.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ZERO,
             .dstColorBlendFactor = VK_BLEND_FACTOR_ONE, .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
             .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
