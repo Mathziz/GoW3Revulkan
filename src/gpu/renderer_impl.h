@@ -329,9 +329,11 @@ struct Renderer::Impl {
     // gpu_thread false: GpuThread::DeviceLost's call from the thread that saw the loss (the presenter's -4), which ends the session
     // itself; the GPU thread and its recorders go on rendering meanwhile.
     void TempLost(const char* where, VkResult r, bool gpu_thread = true);
-    // A queue operation that failed (logged once per place, with the video memory): its semaphores and fence are not signaled,
-    // so whatever would wait for them is told not to (Submit), instead of the GPU or this thread waiting for good.
+    // A queue operation that failed (logged once per place and result, with the video memory): its semaphores and fence are not
+    // signaled, so whatever would wait for them is told not to (Submit), instead of the GPU or this thread waiting for good.
     void QueueError(const char* where, VkResult r);
+    std::mutex errors_lock;
+    std::map<std::pair<std::string_view, VkResult>, u64> errors;  // QueueError's count; every `where` is a literal
     // A submit that fails for good: the log and the session end with its cause (SubmitFailed), which no lost device is.
     void EndSession(const char* step, VkResult e, u32 tries);
     // Memory no frame can reach, those recorded and not submitted yet included: chunks whose unbinds are done, image blocks

@@ -26,6 +26,10 @@ namespace Gow3::Vulkan {
 namespace {
 Device context;
 std::mutex queue_mutex, copy_queue_mutex;
+struct ValidationCounts {
+    std::mutex lock;
+    std::unordered_map<s32, u64> seen;  // by message ID
+} validation;  // the instance's: a layer may report from any thread until the process ends
 
 const char* DeviceTypeName(VkPhysicalDeviceType type) {
     switch (type) {
@@ -91,23 +95,29 @@ void Initialize(SDL_Window* window) {
     auto create_messenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
         vkGetInstanceProcAddr(context.instance, "vkCreateDebugUtilsMessengerEXT"));
     auto add_messenger = [&](const VkDebugUtilsMessengerCreateInfoEXT& info) {
+        if (!create_messenger) return Log("vkCreateDebugUtilsMessengerEXT is missing: its Vulkan messages are not logged");
         VkDebugUtilsMessengerEXT handle{};
-        if (create_messenger) create_messenger(context.instance, &info, nullptr, &handle);
+        if (const VkResult res = create_messenger(context.instance, &info, nullptr, &handle); res != VK_SUCCESS)
+            Log(std::format("vkCreateDebugUtilsMessengerEXT failed ({})", int(res)));
     };
     if (validate) {
         add_messenger({.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
             .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
             .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
             .pfnUserCallback = [](VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
-                                  const VkDebugUtilsMessengerCallbackDataEXT* data, void*) -> VkBool32 {
-                static std::mutex lock;
-                static std::unordered_map<s32, u32> seen;
-                std::scoped_lock guard(lock);
-                if (const u32 n = ++seen[data->messageIdNumber]; n <= 4)
+                                  const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) -> VkBool32 {
+                auto& counts = *static_cast<ValidationCounts*>(user);
+                u64 n = 0;
+                {
+                    std::scoped_lock guard(counts.lock);
+                    n = ++counts.seen[data->messageIdNumber];
+                }
+                if (n <= 4)
                     Log(std::format("VK {} #{} {}", severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "ERROR" : "WARN", n,
                                     data->pMessage ? data->pMessage : ""));
                 return VK_FALSE;
-            }});
+            },
+            .pUserData = &validation});
     }
     if (temp_fault) {
         add_messenger({.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,

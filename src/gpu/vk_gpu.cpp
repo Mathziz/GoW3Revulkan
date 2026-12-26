@@ -1523,14 +1523,12 @@ void Renderer::Impl::RecordBlocks(u32 rec) {
 }
 
 void Renderer::Impl::QueueError(const char* where, VkResult res) {
-    static std::mutex lock;
-    static std::vector<const char*> seen;
+    u64 n = 0;
     {
-        std::scoped_lock l(lock);
-        if (std::find(seen.begin(), seen.end(), where) != seen.end()) return;
-        seen.push_back(where);
+        std::scoped_lock l(errors_lock);
+        n = ++errors[{where, res}];
     }
-    Gow3::Log(std::format("Renderer: {} failed ({}) at frame {}; video memory {}", where, (int)res, frame, BudgetText()));
+    if (n == 1) Gow3::Log(std::format("Renderer: {} failed ({}) at frame {}; video memory {}", where, (int)res, frame, BudgetText()));
 }
 
 std::pair<u32, bool> Renderer::Impl::FreeIdleMemory() {
