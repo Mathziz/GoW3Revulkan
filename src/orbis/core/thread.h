@@ -23,6 +23,9 @@ public:
 
     int Create(ThreadFunc func, void* arg);
     void Exit();
+    // Waits for the thread to end and releases what it ran on, once, from another thread.
+    // False: its end is not confirmed, and it may still be running.
+    bool Join();
 
     void Initialize();
 

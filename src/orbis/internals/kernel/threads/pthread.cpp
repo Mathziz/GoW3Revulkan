@@ -59,24 +59,13 @@ static void ExitThread() {
     curthread->state = PthreadState::Dead;
     ASSERT(False(curthread->flags & ThreadFlags::NeedSuspend));
 
-    /*
-     * Thread was created with initial refcount 1, we drop the
-     * reference count to allow it to be garbage collected.
-     */
-    curthread->refcount--;
-    thread_state->TryCollect(curthread); /* thread lock released */
+    curthread->lock->unlock();
 
     /*
-     * Kernel will do wakeup at the address, so joiner thread
-     * will be resumed if it is sleeping at the address.
+     * Thread was created with initial refcount 1. The reaper drops it and
+     * wakes the joiner once this native thread is gone from the stack.
      */
-    {
-        std::scoped_lock wait_lock{curthread->join_wait_mutex};
-        curthread->tid.store(TidTerminated, std::memory_order_release);
-    }
-    curthread->tid.notify_all();
-    curthread->join_wait_cv.notify_all();
-
+    thread_state->Exiting(curthread);
     curthread->native_thr->Exit();
     UNREACHABLE();
     /* Never reach! */
@@ -256,6 +245,9 @@ static DWORD RunThread(void* arg) {
 static void* RunThread(void* arg) {
 #endif
     auto* curthread = static_cast<Pthread*>(arg);
+    /* Held by the creator until the thread is linked and its caller has the pointer. */
+    curthread->lock->lock();
+    curthread->lock->unlock();
     g_curthread = curthread;
     Common::SetCurrentThreadName(curthread->name.c_str());
     // The game's job pool (FUN_011a5ad0): WorkerThread0..4.
@@ -354,26 +346,33 @@ int PS4_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
         new_thread->flags |= ThreadFlags::Detached;
     }
 
-    /* Add the new thread. */
+    /* Create thread. It waits for the lock before it runs anything (RunThread). */
     new_thread->refcount = 1;
+    new_thread->native_thr = std::make_unique<Core::NativeThread>();
+    new_thread->lock->lock();
+    if (const int error = new_thread->native_thr->Create(RunThread, new_thread); error != 0) {
+        LOG_ERROR(Kernel_Pthread, "Failed to create thread {}: host error {}", new_thread->name, error);
+        new_thread->lock->unlock();
+        *thread = nullptr;
+        {
+            std::scoped_lock lk{thread_state->thread_list_lock};
+            thread_state->FreeStack(&new_thread->attr);
+        }
+        thread_state->Free(curthread, new_thread);
+        return POSIX_EAGAIN; /* the host's error code means nothing to the guest */
+    }
+
+    /* Add the new thread. Nothing else can hold the list lock and wait for its lock before this. */
     thread_state->Link(curthread, new_thread);
 
-    /* Return thread pointer eariler so that new thread can use it. */
+    /* Return the thread pointer before the new thread runs, so that it can use it. */
     (*thread) = new_thread;
-
-    /* Create thread */
-    new_thread->native_thr = std::make_unique<Core::NativeThread>(Core::NativeThread());
-    int ret = new_thread->native_thr->Create(RunThread, new_thread);
-
-    ASSERT_MSG(ret == 0, "Failed to create thread with error {}", ret);
 
     if (attr != nullptr && *attr != nullptr && (*attr)->cpuset != nullptr) {
         new_thread->SetAffinity((*attr)->cpuset);
     }
-    if (ret) {
-        *thread = nullptr;
-    }
-    return ret;
+    new_thread->lock->unlock(); /* a detached thread may end and be recycled from here on */
+    return 0;
 }
 
 int PS4_SYSV_ABI posix_pthread_create(PthreadT* thread, const PthreadAttrT* attr,

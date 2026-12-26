@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "orbis/common/small_vector.h"
+#include <memory>
+#include "orbis/common/thread.h"
 #include "orbis/common/util.h"
 #include "orbis/internals/kernel/posix_error.h"
 #include "orbis/internals/kernel/threads/pthread.h"
@@ -28,21 +29,17 @@ ThreadState::ThreadState() {
                                       Core::VMAType::File, "ThrHeap");
     ASSERT_MSG(ret == 0, "Unable to allocate thread heap memory {}", ret);
     thread_heap.Initialize(heap_addr, ThrHeapSize);
+    reaper = std::jthread{[this](std::stop_token stop) { ReapExited(stop); }};
 }
 
 void ThreadState::Collect(Pthread* curthread) {
-    SmallVector<Pthread*, 8> work_list;
+    std::list<Pthread*> work_list;
     {
         std::scoped_lock lk{thread_list_lock};
-        for (auto it = gc_list.begin(); it != gc_list.end();) {
-            Pthread* td = *it;
-            if (td->tid != TidTerminated) {
-                ++it;
-                continue;
-            }
+        /* The reaper drops the initial reference: every native thread in the list has ended. */
+        work_list.swap(gc_list);
+        for (Pthread* td : work_list) {
             FreeStack(&td->attr);
-            work_list.push_back(td);
-            it = gc_list.erase(it);
         }
     }
     for (Pthread* td : work_list) {
@@ -51,21 +48,49 @@ void ThreadState::Collect(Pthread* curthread) {
 }
 
 void ThreadState::TryCollect(Pthread* thread) {
-    SCOPE_EXIT {
-        thread->lock->unlock();
-    };
     if (!thread->ShouldCollect()) {
+        thread->lock->unlock();
         return;
     }
 
     thread->refcount++;
     thread->lock->unlock();
     std::scoped_lock lk{thread_list_lock};
-    thread->lock->lock();
+    /* Released before the list lock: from there on Collect may recycle the thread. */
+    std::scoped_lock thread_lk{*thread->lock};
     thread->refcount--;
     if (thread->ShouldCollect()) {
         threads.erase(thread);
         gc_list.push_back(thread);
+    }
+}
+
+void ThreadState::Exiting(Pthread* thread) {
+    {
+        std::scoped_lock lk{exited_lock};
+        exited.push_back(thread);
+    }
+    exited_cv.notify_one();
+}
+
+void ThreadState::ReapExited(std::stop_token stop) {
+    Common::SetCurrentThreadName("GOW3 guest thread reaper");
+    std::unique_lock lk{exited_lock};
+    while (exited_cv.wait(lk, stop, [this] { return !exited.empty(); })) {
+        Pthread* thread = exited.front();
+        exited.pop_front();
+        lk.unlock();
+        /* Not confirmed: the thread may still run on its stack, so its reference stays for good. */
+        if (thread->native_thr->Join()) {
+            {
+                std::scoped_lock wait_lock{thread->join_wait_mutex};
+                thread->tid.store(TidTerminated, std::memory_order_release);
+            }
+            thread->tid.notify_all();
+            thread->join_wait_cv.notify_all();
+            RefDelete(thread);
+        }
+        lk.lock();
     }
 }
 
@@ -123,8 +148,9 @@ void ThreadState::Free(Pthread* curthread, Pthread* thread) {
     } else {
         TcbDtor(thread->tcb);
     }
-    thread->tcb = nullptr;
-    auto* sleepqueue = thread->sleepqueue;
+    delete thread->sleepqueue;
+    /* Alloc clears the memory and constructs the thread anew, also one from the cache. */
+    std::destroy_at(thread);
     bool should_free;
     {
         std::scoped_lock lk{free_thread_lock};
@@ -136,7 +162,6 @@ void ThreadState::Free(Pthread* curthread, Pthread* thread) {
         }
     }
     if (should_free) {
-        delete sleepqueue;
         thread_heap.Free(thread);
         total_threads.fetch_sub(1);
     }

@@ -4,10 +4,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <list>
 #include <mutex>
 #include <set>
 #include <stack>
+#include <thread>
 #include "orbis/common/util.h"
 #include "orbis/common/slab_heap.h"
 #include "orbis/common/types.h"
@@ -30,13 +33,23 @@ struct ThreadState {
 
     explicit ThreadState();
 
-    bool GcNeeded() const noexcept {
+    bool GcNeeded() {
+        std::scoped_lock lk{thread_list_lock};
         return gc_list.size() >= GcThreshold;
     }
 
     void Collect(Pthread* curthread);
 
     void TryCollect(Pthread* thread);
+
+    /* The calling thread's last step but its native exit: hands its initial reference to the reaper. */
+    void Exiting(Pthread* thread);
+
+    /*
+     * The reaper: publishes a thread's end to its joiner once the native thread is gone, as the
+     * joiner may reuse the stack at once, then drops the thread's initial reference.
+     */
+    void ReapExited(std::stop_token stop);
 
     Pthread* Alloc(Pthread* curthread);
 
@@ -80,6 +93,10 @@ struct ThreadState {
     std::stack<Stack*> dstackq;
     std::list<Stack*> mstackq;
     VAddr last_stack = 0;
+    std::mutex exited_lock;
+    std::condition_variable_any exited_cv;
+    std::deque<Pthread*> exited;
+    std::jthread reaper; /* last: its destructor empties `exited` before the rest goes */
 };
 
 using ThrState = Common::Singleton<ThreadState>;

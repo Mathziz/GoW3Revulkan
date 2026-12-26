@@ -3,6 +3,7 @@
 
 #include "orbis/common/util.h"
 #include "orbis/common/types.h"
+#include "orbis/logging/log.h"
 #include "orbis/internals/kernel/threads/pthread.h"
 #include "thread.h"
 #ifdef _WIN64
@@ -31,13 +32,12 @@ int NativeThread::Create(ThreadFunc func, void* arg) {
     pthread_t* pthr = reinterpret_cast<pthread_t*>(&native_handle);
     return pthread_create(pthr, nullptr, func, arg);
 #else
-    // Suspended until the handle is stored: a short thread may get to Exit before CreateThread returns.
+    // Suspended until the handle is stored: a short thread may get to Exit and Join before CreateThread returns.
     const HANDLE thread = CreateThread(nullptr, 0, func, arg, CREATE_SUSPENDED, nullptr);
     if (thread == nullptr) {
         return GetLastError();
     }
     native_handle = thread;
-    // Once resumed, the new thread owns the members and clears them in Exit: only the local is used here.
     if (ResumeThread(thread) == static_cast<DWORD>(-1)) {
         const DWORD error = GetLastError();
         native_handle = nullptr;
@@ -57,21 +57,36 @@ void NativeThread::Exit() {
     tid = 0;
 
 #ifdef _WIN64
-    native_handle = nullptr;
-    ExitThread(0);
+    ExitThread(0); // the handle stays for Join
 #else
-    // Disable and free the signal stack.
+    // Join frees the signal stack.
     constexpr stack_t sig_stack = {
         .ss_flags = SS_DISABLE,
     };
     sigaltstack(&sig_stack, nullptr);
-
-    if (sig_stack_ptr) {
-        free(sig_stack_ptr);
-        sig_stack_ptr = nullptr;
-    }
     pthread_exit(nullptr);
 #endif
+}
+
+bool NativeThread::Join() {
+#ifdef _WIN64
+    if (const DWORD waited = WaitForSingleObject(native_handle, INFINITE); waited != WAIT_OBJECT_0) {
+        LOG_CRITICAL(Kernel_Pthread, "Waiting for a guest thread's end failed: {:#x}, error {}", waited,
+                     GetLastError());
+        return false;
+    }
+    CloseHandle(native_handle);
+    native_handle = nullptr;
+#else
+    if (const int error = pthread_join(reinterpret_cast<pthread_t>(native_handle), nullptr); error != 0) {
+        LOG_CRITICAL(Kernel_Pthread, "Waiting for a guest thread's end failed: error {}", error);
+        return false;
+    }
+    native_handle = 0;
+    free(sig_stack_ptr);
+    sig_stack_ptr = nullptr;
+#endif
+    return true;
 }
 
 void NativeThread::Initialize() {
