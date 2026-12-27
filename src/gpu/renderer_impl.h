@@ -122,6 +122,26 @@ template <class V> struct Flat {
     void clear() { std::fill(keys.begin(), keys.end(), kFree), used = 0; }
 };
 
+// What the stencil test of DB_DEPTH_CONTROL can do to a surface with stencil (`has_stencil`), by DB_STENCIL_CONTROL's operations
+// and the write masks of DB_STENCILREFMASK and its back face's: turn fragments away, change the buffer. Draw and Discover's
+// pipeline state both ask here: an answer apart would make Discover compile pipelines no draw uses.
+struct StencilEffect {
+    bool rejects = false, writes = false;
+};
+inline StencilEffect StencilEffectOf(u32 depth_control, bool has_stencil, u32 stencil_control, u32 ref_mask, u32 ref_mask_back) {
+    if (!(depth_control & 1) || !has_stencil) return {};
+    constexpr u32 kNever = 0, kAlways = 7;
+    const u32 front = depth_control >> 8 & 7, back = depth_control >> 20 & 7;
+    const bool two_sided = depth_control >> 7 & 1;
+    const auto writes = [](u32 function, u32 fail, u32 z_pass, u32 z_fail, u32 mask) {
+        return mask && ((function != kAlways && fail) || (function != kNever && (z_pass || z_fail)));
+    };
+    const u32 ops = stencil_control, ops_back = stencil_control >> 12;
+    return {front != kAlways || (two_sided && back != kAlways),
+            writes(front, ops & 0xF, ops >> 4 & 0xF, ops >> 8 & 0xF, ref_mask >> 16 & 0xFF) ||
+                (two_sided && writes(back, ops_back & 0xF, ops_back >> 4 & 0xF, ops_back >> 8 & 0xF, ref_mask_back >> 16 & 0xFF))};
+}
+
 // Keys of the GPL library caches. The runtime and the AOT's temporary maps both hash these bytes, so each is built here.
 struct GplPreKey { u64 vs, gs; u32 flags, pad; };
 inline GplPreKey MakeGplPreKey(u64 vs, u64 gs, bool neg_one, bool depth_clamp, bool has_gs) {

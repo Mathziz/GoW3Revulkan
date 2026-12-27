@@ -581,16 +581,8 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
     const Target* clear_apart = nullptr;  // depth cleared in its own pass: its sample count differs from the color's
     // DB_RENDER_CONTROL depth/stencil clear: the clear value lands under the draw; color is still written by the PS.
     const bool db_clear = ctx[0x000] & 3;
-    const u32 st_ctl = ctx[0x10B], st_ref_f = ctx[0x10C], st_ref_b = (depth_control >> 7 & 1) ? ctx[0x10D] : st_ref_f;
-    const u32 st_fn_f = depth_control >> 8 & 7, st_fn_b = (depth_control >> 7 & 1) ? (depth_control >> 20 & 7) : st_fn_f;
-    const auto st_op_writes = [](u32 fn, u32 op_fail, u32 op_zpass, u32 op_zfail, u32 wmask) {
-        return (wmask & 0xFF) != 0 && ((fn != 7 && op_fail != 0) || (fn != 0 && (op_zpass != 0 || op_zfail != 0)));
-    };
-    const bool st_can_reject = stencil && s_fmt && (st_fn_f != 7 || ((depth_control >> 7 & 1) && st_fn_b != 7));
-    const bool st_can_write = stencil && s_fmt &&
-                              (st_op_writes(st_fn_f, st_ctl & 0xF, st_ctl >> 4 & 0xF, st_ctl >> 8 & 0xF, st_ref_f >> 16) ||
-                               ((depth_control >> 7 & 1) && st_op_writes(st_fn_b, st_ctl >> 12 & 0xF, st_ctl >> 16 & 0xF, st_ctl >> 20 & 0xF, st_ref_b >> 16)));
-    const bool stencil_eff = caps.path == ShaderPath::Objects ? stencil : (st_can_reject || st_can_write);
+    const StencilEffect st_effect = StencilEffectOf(depth_control, s_fmt, ctx[0x10B], ctx[0x10C], ctx[0x10D]);
+    const bool stencil_eff = caps.path == ShaderPath::Objects ? stencil : (st_effect.rejects || st_effect.writes);
     const bool z_effect = (z_test && (depth_control >> 4 & 7) != 7) || z_write || stencil_eff || z_bounds;  // test ALWAYS: no test
     for (const Target* t : color)
         if (t && (samples = samples ? samples : t->samples) != t->samples) return Count(stats.skipped), Note("color targets with mixed sample counts skipped");
@@ -806,7 +798,7 @@ void Renderer::Impl::Draw(u32 op, const u32* b, const CpuRead& cpu) {
                                  (BlendFactor(ad0) == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || BlendFactor(ad0) == VK_BLEND_FACTOR_ONE));
         const bool gate = alpha_kill_enabled && mode == 1 && color[0] && ColorFormat(info0) == VK_FORMAT_R8G8B8A8_UNORM &&
                           std::none_of(color + 1, color + 8, [](const Target* t) { return t != nullptr; }) && (bc0 >> 30 & 1) && color_blend &&
-                          alpha_kept && !z_write && !st_can_write && !db_clear && !(ctx[0x2DC] & 1) && query_next == ~0u && query_on == ~0u &&
+                          alpha_kept && !z_write && !st_effect.writes && !db_clear && !(ctx[0x2DC] & 1) && query_next == ~0u && query_on == ~0u &&
                           !query_open;
         ps_table.push_back(gate ? 1u : 0u);
     }
@@ -2334,7 +2326,7 @@ void Renderer::Submit(std::span<const Segment> chain, const CpuRead& cpu, std::s
     r.stats.compile_wait_ms = float(r.stall_wait_ns.exchange(0, relaxed) * 1e-6), r.stats.bind_ms = float(r.stall_bind_ns.exchange(0, relaxed) * 1e-6);
     r.stats.evict_ms = float(r.stall_evict_ns.exchange(0, relaxed) * 1e-6);
     r.stats.reaped = r.reaped.exchange(0, relaxed), r.stats.reap_max_ms = float(r.reap_max_ns.exchange(0, relaxed) * 1e-6);
-    {
+    GOW3_DIAG {
         std::scoped_lock lock(r.compiled_lock);
         r.stats.compiled.clear(), r.stats.compiled.swap(r.compiled);
     }
