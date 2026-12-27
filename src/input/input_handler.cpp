@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -287,12 +288,20 @@ bool IsKeyboardInput(const std::string& token) {
     return string_to_keyboard_key_map.contains(token) && token != "unmapped" && token != "sidebuttonforward" && !token.starts_with("mousewheel");
 }
 
+std::vector<BindingLine> ReadBindings(std::istream& in) {
+    std::vector<BindingLine> bindings;
+    BindingLine binding;
+    for (std::string line; std::getline(in, line);) {
+        if (SplitBinding(line, binding.output, binding.input)) bindings.push_back(std::move(binding));
+    }
+    return bindings;
+}
+
 // The inputs of the output's lines of one kind, in file order.
-std::vector<std::string> InputsOf(std::istream& in, std::string_view output, bool (*kind)(const std::string&)) {
+std::vector<std::string> InputsOf(const std::vector<BindingLine>& bindings, std::string_view output, bool (*kind)(const std::string&)) {
     std::vector<std::string> inputs;
-    std::string line, name, input;
-    while (std::getline(in, line)) {
-        if (SplitBinding(line, name, input) && name == output && kind(input)) inputs.push_back(input);
+    for (const auto& binding : bindings) {
+        if (binding.output == output && kind(binding.input)) inputs.push_back(binding.input);
     }
     return inputs;
 }
@@ -323,9 +332,13 @@ bool Rewrite(std::string_view output, bool (*kind)(const std::string&), const st
 }
 } // namespace
 
-std::string ControllerBinding(std::string_view output) {
+std::vector<BindingLine> ActiveBindings() {
     std::ifstream in(ActiveInputConfig());
-    const auto inputs = InputsOf(in, output, IsControllerInput);
+    return ReadBindings(in);
+}
+
+std::string ControllerBinding(const std::vector<BindingLine>& bindings, std::string_view output) {
+    const auto inputs = InputsOf(bindings, output, IsControllerInput);
     return inputs.empty() ? std::string{} : inputs.front();
 }
 
@@ -333,14 +346,13 @@ bool SetControllerBinding(std::string_view output, std::string_view input) {
     return Rewrite(output, IsControllerInput, input.empty() ? std::vector<std::string>{} : std::vector<std::string>{std::string(input)});
 }
 
-std::vector<std::string> KeyboardBindings(std::string_view output) {
-    std::ifstream in(ActiveInputConfig());
-    return InputsOf(in, output, IsKeyboardInput);
+std::vector<std::string> KeyboardBindings(const std::vector<BindingLine>& bindings, std::string_view output) {
+    return InputsOf(bindings, output, IsKeyboardInput);
 }
 
 std::vector<std::string> DefaultKeyboardBindings(std::string_view output) {
     std::istringstream in{std::string(GetDefaultInputConfig())};
-    return InputsOf(in, output, IsKeyboardInput);
+    return InputsOf(ReadBindings(in), output, IsKeyboardInput);
 }
 
 bool SetKeyboardBindings(std::string_view output, const std::vector<std::string>& inputs) {
@@ -1060,37 +1072,28 @@ InputEvent BindingConnection::ProcessBinding() {
         event.input = toggle;
     }
 
-    // Extract keys from InputBinding and ignore unused or toggled keys
-    std::list<InputID> input_keys = {binding.keys[0], binding.keys[1], binding.keys[2]};
-    input_keys.remove(InputID());
-    for (auto key = input_keys.begin(); key != input_keys.end();) {
-        if (std::find(toggled_keys.begin(), toggled_keys.end(), *key) != toggled_keys.end()) {
-            key = input_keys.erase(key); // Use the returned iterator
-        } else {
-            ++key; // Increment only if no erase happened
-        }
-    }
-    if (input_keys.empty()) {
-        LOG_DEBUG(Input, "No actual inputs to check, returning true");
-        event.active = true;
-        return event;
-    }
-
     // Iterator for pressed_keys, starting from the beginning
     auto pressed_it = pressed_keys.begin();
 
     // Store pointers to flags in pressed_keys that need to be set if all keys are active
-    std::list<bool*> flags_to_set;
+    std::array<bool*, std::extent_v<decltype(InputBinding::keys)>> flags_to_set;
+    size_t flag_count = 0;
 
-    // Check if all keys in input_keys are active
-    for (InputID key : input_keys) {
+    // Check if all keys in the binding are active, ignoring unused or toggled keys
+    bool has_keys = false;
+    for (const InputID& key : binding.keys) {
+        if (!key.IsValid() ||
+            std::find(toggled_keys.begin(), toggled_keys.end(), key) != toggled_keys.end()) {
+            continue;
+        }
+        has_keys = true;
         bool key_found = false;
 
         while (pressed_it != pressed_keys.end()) {
             if (pressed_it->first.input == key && (pressed_it->second == false)) {
                 key_found = true;
                 if (output->positive_axis) {
-                    flags_to_set.push_back(&pressed_it->second);
+                    flags_to_set[flag_count++] = &pressed_it->second;
                 }
                 if (pressed_it->first.input.type == InputType::Axis) {
                     event.axis_value = pressed_it->first.axis_value;
@@ -1105,8 +1108,14 @@ InputEvent BindingConnection::ProcessBinding() {
         }
     }
 
-    for (bool* flag : flags_to_set) {
-        *flag = true;
+    if (!has_keys) {
+        LOG_DEBUG(Input, "No actual inputs to check, returning true");
+        event.active = true;
+        return event;
+    }
+
+    for (size_t i = 0; i < flag_count; ++i) {
+        *flags_to_set[i] = true;
     }
     if (binding.keys[0].type != InputType::Axis) { // the axes spam inputs, making this unreadable
         LOG_DEBUG(Input, "Input found: {}", binding.ToString());
@@ -1120,7 +1129,7 @@ InputEvent BindingConnection::ProcessBinding() {
 // camera.
 static void ApplyDodge(ControllerAllOutputs& outputs) {
     const auto find = [&](u32 button, u32 axis) -> ControllerOutput* {
-        const auto it = std::ranges::find(outputs.data, ControllerOutput(button, axis));
+        const auto it = std::ranges::find_if(outputs.data, [&](const ControllerOutput& o) { return o.button == button && o.axis == axis; });
         return it == outputs.data.end() ? nullptr : &*it;
     };
     const auto* dodge = find(DODGE_BUTTON, SDL_GAMEPAD_AXIS_INVALID);

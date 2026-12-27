@@ -150,11 +150,11 @@ Label KeyLabel(const std::string& token) {
 }
 
 // The four keys of a stick or of the D-pad (up, left, down, right) as one label: WASD, the four arrows, or the keys joined.
-std::optional<Label> FourKeys(const char* up, const char* left, const char* down, const char* right) {
+std::optional<Label> FourKeys(const std::vector<Input::BindingLine>& bindings, const char* up, const char* left, const char* down, const char* right) {
     std::array<std::string, 4> keys;
     const char* outputs[]{up, left, down, right};
     for (int i = 0; i < 4; ++i) {
-        const auto bound = Input::KeyboardBindings(outputs[i]);
+        const auto bound = Input::KeyboardBindings(bindings, outputs[i]);
         if (bound.empty()) return std::nullopt;
         keys[i] = bound.front();
     }
@@ -172,15 +172,15 @@ std::optional<Label> FourKeys(const char* up, const char* left, const char* down
     return Label{text};
 }
 
-std::optional<Label> LabelOf(const char* output) {
-    if (!std::strcmp(output, "lstick")) return FourKeys("axis_left_y_minus", "axis_left_x_minus", "axis_left_y_plus", "axis_left_x_plus");
+std::optional<Label> LabelOf(const std::vector<Input::BindingLine>& bindings, const char* output) {
+    if (!std::strcmp(output, "lstick")) return FourKeys(bindings, "axis_left_y_minus", "axis_left_x_minus", "axis_left_y_plus", "axis_left_x_plus");
     if (!std::strcmp(output, "rstick")) {
         // The right stick evades: the Evade key does the same with the keyboard.
-        if (const auto dodge = Input::KeyboardBindings("dodge"); !dodge.empty()) return KeyLabel(dodge.front());
-        return FourKeys("axis_right_y_minus", "axis_right_x_minus", "axis_right_y_plus", "axis_right_x_plus");
+        if (const auto dodge = Input::KeyboardBindings(bindings, "dodge"); !dodge.empty()) return KeyLabel(dodge.front());
+        return FourKeys(bindings, "axis_right_y_minus", "axis_right_x_minus", "axis_right_y_plus", "axis_right_x_plus");
     }
-    if (!std::strcmp(output, "dpad")) return FourKeys("pad_up", "pad_left", "pad_down", "pad_right");
-    const auto bound = Input::KeyboardBindings(output);
+    if (!std::strcmp(output, "dpad")) return FourKeys(bindings, "pad_up", "pad_left", "pad_down", "pad_right");
+    const auto bound = Input::KeyboardBindings(bindings, output);
     if (bound.empty()) return std::nullopt;
     return KeyLabel(bound.front());
 }
@@ -665,11 +665,12 @@ void Prepare(const std::filesystem::path& game, const Config& config) {
             return;
         }
         const auto started = std::chrono::steady_clock::now();
+        const auto bindings = Input::ActiveBindings();
         std::vector<Label> labels(std::size(textures)), seconds(std::size(textures));
         for (size_t i = 0; i < std::size(textures); ++i) {
-            if (const auto label = LabelOf(textures[i].first)) labels[i] = *label;
+            if (const auto label = LabelOf(bindings, textures[i].first)) labels[i] = *label;
             if (textures[i].second)
-                if (const auto label = LabelOf(textures[i].second)) seconds[i] = *label;
+                if (const auto label = LabelOf(bindings, textures[i].second)) seconds[i] = *label;
         }
         auto* mounts = Common::Singleton<Core::FileSys::MntPoints>::Instance();
         int total = 0;

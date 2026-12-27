@@ -276,13 +276,14 @@ void Screen::Start() {
     tab = 0, scroll_to = -1, activated = -1, capturing = -1;
     std::ranges::fill(focus, 0);
     tool_error = Act::None, import_confirm = false;
+    const auto bindings = Input::ActiveBindings();
     for (int i = 0; i < action_count; ++i) {
-        bound[i] = Input::ControllerBinding(actions[i].output);
-        keys[i] = Input::KeyboardBindings(actions[i].output);
+        bound[i] = Input::ControllerBinding(bindings, actions[i].output);
+        keys[i] = Input::KeyboardBindings(bindings, actions[i].output);
     }
     // Older configs put the keyboard's pause on the touchpad's left half, which the game does not read: it moves to the right.
     const auto pause = std::ranges::find_if(actions, [](const Action& a) { return !std::strcmp(a.output, "touchpad_right"); });
-    if (const auto old = Input::KeyboardBindings("touchpad_left"); keys[pause - std::begin(actions)].empty() && !old.empty()) {
+    if (const auto old = Input::KeyboardBindings(bindings, "touchpad_left"); keys[pause - std::begin(actions)].empty() && !old.empty()) {
         keys[pause - std::begin(actions)] = old;
         Input::SetKeyboardBindings("touchpad_right", old);
         Input::SetKeyboardBindings("touchpad_left", {});

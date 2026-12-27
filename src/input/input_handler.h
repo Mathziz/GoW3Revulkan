@@ -333,13 +333,19 @@ const std::map<std::string, u32> string_to_keyboard_key_map = {
 
 void ParseInputConfig(const std::string& game_id = "");
 
-// The controller input bound to an output of the active input config (e.g. "square" -> "r2"); empty when it has none.
-std::string ControllerBinding(std::string_view output);
+// An "output = input" line of an input config, without its ports.
+struct BindingLine {
+    std::string output, input;
+};
+// The binding lines of the active input config, in file order: one read of the file for all the outputs a caller looks up.
+std::vector<BindingLine> ActiveBindings();
+// The controller input bound to an output (e.g. "square" -> "r2"); empty when it has none.
+std::string ControllerBinding(const std::vector<BindingLine>& bindings, std::string_view output);
 // Binds the output to a controller input, replacing its previous controller line (the keyboard lines stay), or removes the line
 // when `input` is empty; the event loop then reloads the config.
 bool SetControllerBinding(std::string_view output, std::string_view input);
 // The keyboard keys bound to an output, in file order; the defaults are the ones of a fresh config.
-std::vector<std::string> KeyboardBindings(std::string_view output);
+std::vector<std::string> KeyboardBindings(const std::vector<BindingLine>& bindings, std::string_view output);
 std::vector<std::string> DefaultKeyboardBindings(std::string_view output);
 // Replaces all the keyboard lines of the output by these keys (the controller line stays); the event loop then reloads the config.
 bool SetKeyboardBindings(std::string_view output, const std::vector<std::string>& inputs);
